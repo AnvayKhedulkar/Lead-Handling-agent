@@ -45,7 +45,8 @@ async def _show_replies(settings: Settings, offset: int, phone: str) -> int:
     loop = asyncio.get_running_loop()
     quiet = min(settings.debounce_seconds, settings.max_debounce_seconds)
     ready_at = loop.time() + quiet
-    deadline = ready_at + 2
+    # A model turn may require several requests when the agent calls tools.
+    deadline = ready_at + 35
     last_reply_at = None
     # A burst may yield one merged reply, several chunks, or no reply at all.
     while loop.time() < deadline:

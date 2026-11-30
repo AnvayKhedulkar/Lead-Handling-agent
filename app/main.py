@@ -1,17 +1,23 @@
 """Serve the health check, admin API and authenticated Gupshup webhook.
-Open the database, outbound client and message pipeline for the app lifespan.
+Open the databases, agent, outbound client and message pipeline for the app lifespan.
 """
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+import asyncio
 import hmac
+import json
 import logging
+from pathlib import Path
 
 import aiosqlite
 from fastapi import FastAPI, HTTPException, Request, Response
 import httpx
+from langchain_core.language_models import BaseChatModel
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from app.admin import router as admin_router
+from app.agent.graph import build_graph
 from app.config import Settings
 from app.gupshup.inbound import parse_inbound
 from app.gupshup.outbound import GupshupClient
@@ -31,7 +37,7 @@ class RedactQueryString(logging.Filter):
         return True
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, model: BaseChatModel | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         config = settings if settings is not None else Settings()
@@ -43,13 +49,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             config.data_dir.mkdir(parents=True, exist_ok=True)
             async with (
                 aiosqlite.connect(config.data_dir / "app.sqlite", isolation_level=None) as db,
+                AsyncSqliteSaver.from_conn_string(str(config.data_dir / "checkpoints.sqlite")) as saver,
                 httpx.AsyncClient(timeout=10.0) as http,
             ):
                 await initialize(db)
+                # The catalog is versioned in the repo. DATA_DIR controls runtime storage.
+                catalog = Path("data/listings.json")
+                listings = json.loads(await asyncio.to_thread(catalog.read_text, encoding="utf-8"))
+                graph = build_graph(config, db, saver, listings, model)
                 app.state.settings = config
                 app.state.db = db
                 outbound = GupshupClient(config, http)
-                handler = MessageHandler(config, db, outbound)
+                handler = MessageHandler(config, db, outbound, graph)
                 debouncer = Debouncer(
                     handler.handle_batch, config.debounce_seconds, config.max_debounce_seconds
                 )

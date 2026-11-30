@@ -15,6 +15,7 @@ from app.config import Settings
 from app.gupshup.inbound import parse_inbound
 from app.main import create_app
 from app.pipeline.handler import PRIVACY_NOTICE
+from conftest import EchoModel
 
 
 WEBHOOK = "/webhook/gupshup"
@@ -32,7 +33,7 @@ def settings(tmp_path):
 
 @pytest_asyncio.fixture
 async def client(settings):
-    app = create_app(settings)
+    app = create_app(settings, model=EchoModel())
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http,
@@ -91,7 +92,7 @@ async def test_provider_events_are_ignored(client, settings, kind):
 @respx.mock
 async def test_echo_is_sent_once_across_restarts(settings):
     for _ in range(2):
-        app = create_app(settings)
+        app = create_app(settings, model=EchoModel())
         async with (
             app.router.lifespan_context(app),
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http,

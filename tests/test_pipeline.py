@@ -10,6 +10,7 @@ import aiosqlite
 import httpx
 import pytest
 import pytest_asyncio
+from openai import RateLimitError
 
 from app.config import Settings
 from app.gupshup.inbound import parse_inbound
@@ -17,6 +18,7 @@ from app.gupshup.outbound import GupshupClient
 from app.main import create_app
 from app.pipeline.debounce import Debouncer
 from app.pipeline.handler import COMMAND_REPLIES, ERROR_REPLY, PRIVACY_NOTICE
+from conftest import EchoModel
 
 PHONE = "15550100100"
 ADMIN = {"X-Admin-Token": "test-admin"}
@@ -40,7 +42,7 @@ async def pipeline(tmp_path):
         dry_run=True, data_dir=tmp_path, debounce_seconds=0.15, max_debounce_seconds=0.3,
         max_replies_per_hour=2,
     )
-    app = create_app(settings)
+    app = create_app(settings, model=EchoModel())
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http,
@@ -116,16 +118,18 @@ async def test_commands_delete_only_matching_checkpoint_thread(pipeline):
     assert len(await pending_replies(app, settings)) == 2
     await post(http, "start", "start")
     assert (await pending_replies(app, settings))[-1] == COMMAND_REPLIES["START"]
+    other = inbound("other-contact", "Hello")
+    other["payload"]["sender"]["phone"] = "15550100101"
+    await http.post("/webhook/gupshup", params={"token": "test-webhook"}, json=other)
+    await pending_replies(app, settings)
     await http.post(f"/admin/handoff/{PHONE}/start", headers=ADMIN)
     async with aiosqlite.connect(settings.data_dir / "checkpoints.sqlite") as checkpoint_db:
-        for table in ("checkpoints", "writes"):
-            await checkpoint_db.execute(f"CREATE TABLE {table} (thread_id TEXT)")
-            await checkpoint_db.executemany(f"INSERT INTO {table} VALUES (?)", [(PHONE,), ("other",)])
-        await checkpoint_db.commit()
         await post(http, "delete", "delete my data")
         assert (await pending_replies(app, settings))[-1] == COMMAND_REPLIES["DELETE MY DATA"]
         for table in ("checkpoints", "writes"):
-            assert await checkpoint_db.execute_fetchall(f"SELECT * FROM {table}") == [("other",)]
+            assert await checkpoint_db.execute_fetchall(
+                f"SELECT DISTINCT thread_id FROM {table}"
+            ) == [("15550100101",)]
     assert (await http.get(f"/admin/leads/{PHONE}", headers=ADMIN)).status_code == 404
     assert not await app.state.db.execute_fetchall("SELECT 1 FROM handoff")
     await post(http, "new-contact", "Back again")
@@ -147,6 +151,31 @@ async def test_delivery_failure_sends_one_fallback(pipeline, monkeypatch):
     monkeypatch.setattr(GupshupClient, "send_text", fail_once)
     await post(http, "failure", "Hello")
     assert await pending_replies(app, settings) == [f"{PRIVACY_NOTICE}\n{ERROR_REPLY}"]
+    assert attempts == 2
+
+
+@pytest.mark.parametrize("rate_limited", [False, True])
+async def test_model_failure_sends_one_apology_and_can_recover(pipeline, monkeypatch, rate_limited):
+    app, http, settings = pipeline
+    call = EchoModel._call
+    attempts = 0
+
+    def fail_once(self, *args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            if rate_limited:
+                response = httpx.Response(429, request=httpx.Request("POST", "https://model.test"))
+                raise RateLimitError("Test rate limit", response=response, body=None)
+            raise RuntimeError("Test model failure")
+        return call(self, *args, **kwargs)
+
+    monkeypatch.setattr(EchoModel, "_call", fail_once)
+    await post(http, "failed-turn", "Hello")
+    assert await pending_replies(app, settings) == [f"{PRIVACY_NOTICE}\n{ERROR_REPLY}"]
+    assert attempts == 1
+    await post(http, "next-turn", "Try again")
+    assert (await pending_replies(app, settings))[-1] == "Try again"
     assert attempts == 2
 
 

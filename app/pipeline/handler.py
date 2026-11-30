@@ -1,10 +1,12 @@
 """Apply consent, handoff and rate limits before replying to a phone.
-Use the merged text as the response until the agent milestone.
+Pass supported input to the agent and deliver its reply or a short apology.
 """
 
 import logging
 
 import aiosqlite
+from langchain_core.messages import HumanMessage
+from langgraph.graph.state import CompiledStateGraph
 
 from app.config import Settings
 from app.gupshup.formatting import to_whatsapp
@@ -29,11 +31,13 @@ ERROR_REPLY = "Sorry, something went wrong. Please try again."
 
 class MessageHandler:
     def __init__(
-        self, config: Settings, db: aiosqlite.Connection, outbound: GupshupClient
+        self, config: Settings, db: aiosqlite.Connection, outbound: GupshupClient,
+        graph: CompiledStateGraph,
     ) -> None:
         self.config = config
         self.db = db
         self.outbound = outbound
+        self.graph = graph
 
     async def handle_batch(self, phone: str, messages: list[InboundMessage]) -> None:
         pending = []
@@ -67,7 +71,10 @@ class MessageHandler:
                 if await store.count_recent_replies(self.db, phone) >= self.config.max_replies_per_hour:
                     return
                 first_contact = await store.create_lead(self.db, phone, messages[0].sender.name)
-                reply = await self._merge_messages(messages)
+                text, unsupported = await self._merge_messages(messages)
+                reply = await self._agent_reply(phone, text) if text else TEXT_ONLY
+                if text and unsupported:
+                    reply = f"{TEXT_ONLY}\n{reply}"
             await self._send(phone, reply, first_contact)
         except Exception as error:
             logger.error("Message processing failed (%s)", type(error).__name__)
@@ -95,16 +102,33 @@ class MessageHandler:
             reply = f"{PRIVACY_NOTICE}\n{reply}"
         await self.outbound.send_text(phone, to_whatsapp(reply))
 
+    async def _agent_reply(self, phone: str, text: str) -> str:
+        lead = await store.get_lead(self.db, phone)
+        result = await self.graph.ainvoke(
+            {
+                "messages": [HumanMessage(content=text)],
+                "phone": phone,
+                "customer_name": lead["name"],
+                "intent": lead["intent"] or "Unknown",
+                "handed_off": False,
+            },
+            config={"configurable": {"thread_id": phone}},
+        )
+        reply = result["messages"][-1].text.strip()
+        if not reply:
+            raise ValueError("Agent returned no reply text")
+        return reply
+
     @staticmethod
-    async def _merge_messages(messages: list[InboundMessage]) -> str:
+    async def _merge_messages(messages: list[InboundMessage]) -> tuple[str, bool]:
         parts = []
+        unsupported = False
         for message in messages:
             text = message.text
             if text is None:
                 text = await media_text(message)
                 if text is None:
-                    if TEXT_ONLY not in parts:
-                        parts.append(TEXT_ONLY)
+                    unsupported = True
                     continue
             parts.append(text)
-        return "\n".join(parts)
+        return "\n".join(parts), unsupported

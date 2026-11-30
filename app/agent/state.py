@@ -1,0 +1,22 @@
+"""Define conversation state saved by LangGraph for each phone.
+Use the same qualification fields as the leads table.
+"""
+
+from typing import Literal, NotRequired
+
+from langgraph.graph import MessagesState
+
+Intent = Literal["Unknown", "Low", "Probable", "Interested"]
+
+
+class LeadState(MessagesState):
+    phone: str
+    customer_name: str | None
+    intent: Intent
+    handed_off: bool
+    budget: NotRequired[str]
+    preferred_location: NotRequired[str]
+    property_type: NotRequired[str]
+    listing_id: NotRequired[str]
+    timeline: NotRequired[str]
+    purpose: NotRequired[str]

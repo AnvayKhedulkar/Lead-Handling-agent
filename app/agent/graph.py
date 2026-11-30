@@ -1,0 +1,52 @@
+"""Build the agent and tool loop with per-phone SQLite checkpoints.
+Let model failures propagate to the message handler's apology path.
+"""
+
+import aiosqlite
+from langchain_core.language_models import BaseChatModel
+from langchain_openai import ChatOpenAI
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.graph import START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
+from langgraph.prebuilt import ToolNode, tools_condition
+
+from app.agent.prompts import qualification_prompt
+from app.agent.state import LeadState
+from app.agent.tools import build_tools
+from app.config import Settings
+
+
+def build_graph(
+    config: Settings,
+    db: aiosqlite.Connection,
+    checkpointer: AsyncSqliteSaver,
+    listings: list[dict],
+    model: BaseChatModel | None = None,
+) -> CompiledStateGraph:
+    tools = build_tools(db, listings)
+    if model is None and config.openrouter_api_key.get_secret_value():
+        model = ChatOpenAI(
+            base_url=config.llm_base_url,
+            api_key=config.openrouter_api_key,
+            model=config.llm_model,
+            temperature=0.3,
+            max_retries=0,
+            timeout=30,
+        )
+    # Apply lead updates in successive model turns so writes have a defined order.
+    bound_model = model.bind_tools(tools, parallel_tool_calls=False) if model else None
+    system = qualification_prompt(config.business_name)
+
+    async def agent(state: LeadState) -> dict:
+        if bound_model is None:
+            raise RuntimeError("OPENROUTER_API_KEY is required for agent replies")
+        reply = await bound_model.ainvoke([system, *state["messages"]])
+        return {"messages": [reply]}
+
+    graph = StateGraph(LeadState)
+    graph.add_node("agent", agent)
+    graph.add_node("tools", ToolNode(tools))
+    graph.add_edge(START, "agent")
+    graph.add_conditional_edges("agent", tools_condition)
+    graph.add_edge("tools", "agent")
+    return graph.compile(checkpointer=checkpointer)

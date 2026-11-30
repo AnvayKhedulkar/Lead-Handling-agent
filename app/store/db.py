@@ -116,6 +116,29 @@ async def create_lead(db: aiosqlite.Connection, phone: str, name: str | None) ->
         return cursor.rowcount == 1
 
 
+async def upsert_lead(db: aiosqlite.Connection, phone: str, changes: dict[str, str]) -> None:
+    # Only allow known column names into the SQL. Bind all customer values.
+    columns = [
+        field for field in (
+            "name", "intent", "budget", "preferred_location", "property_type",
+            "listing_id", "timeline", "purpose",
+        )
+        if field in changes
+    ]
+    if not columns:
+        return
+    now = datetime.now(UTC).isoformat()
+    names = ", ".join(columns)
+    placeholders = ", ".join("?" for _ in columns)
+    updates = ", ".join(f"{column} = excluded.{column}" for column in columns)
+    await db.execute(
+        f"INSERT INTO leads (phone, created_at, updated_at, {names}) "
+        f"VALUES (?, ?, ?, {placeholders}) "
+        f"ON CONFLICT (phone) DO UPDATE SET updated_at = excluded.updated_at, {updates}",
+        (phone, now, now, *(changes[column] for column in columns)),
+    )
+
+
 async def discard_new_lead(db: aiosqlite.Connection, phone: str) -> None:
     await db.execute("DELETE FROM leads WHERE phone = ?", (phone,))
 
