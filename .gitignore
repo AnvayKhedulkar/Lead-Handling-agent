@@ -1,0 +1,8 @@
+.env
+.venv/
+data/*.sqlite*
+data/dry_run_outbox.jsonl
+graphify-out/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
