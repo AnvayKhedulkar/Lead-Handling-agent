@@ -13,6 +13,7 @@ class Sender(BaseModel):
 class MessageContent(BaseModel):
     text: str | None = None
     title: str | None = None
+    url: str | None = None
 
 
 class InboundMessage(BaseModel):

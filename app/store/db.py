@@ -1,19 +1,40 @@
-"""Store processed webhook message IDs in SQLite.
-Use the primary key to claim each ID atomically across concurrent requests.
+"""Store leads, handoffs, consent and reply history in SQLite.
+Use the primary key to claim each inbound ID atomically.
 """
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import aiosqlite
 
 
 async def initialize(db: aiosqlite.Connection) -> None:
-    await db.execute(
-        "CREATE TABLE IF NOT EXISTS processed_messages "
-        "(msg_id TEXT PRIMARY KEY, received_at TEXT NOT NULL)"
+    db.row_factory = aiosqlite.Row
+    await db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS leads (
+            phone TEXT PRIMARY KEY, name TEXT, intent TEXT, budget TEXT,
+            preferred_location TEXT, property_type TEXT, listing_id TEXT,
+            timeline TEXT, purpose TEXT, summary TEXT, last_alerted_intent TEXT,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS handoff (
+            phone TEXT PRIMARY KEY, active INTEGER NOT NULL, until TEXT,
+            reason TEXT, updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS processed_messages (
+            msg_id TEXT PRIMARY KEY, received_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS optouts (phone TEXT PRIMARY KEY, at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS reply_log (phone TEXT NOT NULL, at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS reply_log_phone_at ON reply_log (phone, at);
+        """
     )
-    cutoff = datetime.now(UTC) - timedelta(days=7)
-    await db.execute("DELETE FROM processed_messages WHERE received_at < ?", (cutoff.isoformat(),))
+    now = datetime.now(UTC)
+    await db.execute("DELETE FROM processed_messages WHERE received_at < ?",
+                     ((now - timedelta(days=7)).isoformat(),))
+    await db.execute("DELETE FROM reply_log WHERE at < ?",
+                     ((now - timedelta(days=1)).isoformat(),))
 
 
 async def claim_message(db: aiosqlite.Connection, message_id: str) -> bool:
@@ -23,3 +44,119 @@ async def claim_message(db: aiosqlite.Connection, message_id: str) -> bool:
         (message_id, datetime.now(UTC).isoformat()),
     ) as cursor:
         return cursor.rowcount == 1
+
+
+async def set_optout(db: aiosqlite.Connection, phone: str, opted_out: bool) -> None:
+    if opted_out:
+        await db.execute("INSERT OR REPLACE INTO optouts VALUES (?, ?)",
+                         (phone, datetime.now(UTC).isoformat()))
+    else:
+        await db.execute("DELETE FROM optouts WHERE phone = ?", (phone,))
+
+
+async def is_opted_out(db: aiosqlite.Connection, phone: str) -> bool:
+    rows = await db.execute_fetchall("SELECT 1 FROM optouts WHERE phone = ?", (phone,))
+    return bool(rows)
+
+
+async def start_handoff(
+    db: aiosqlite.Connection, phone: str, hours: int, reason: str | None
+) -> str:
+    now = datetime.now(UTC)
+    until = (now + timedelta(hours=hours)).isoformat()
+    await db.execute(
+        "INSERT INTO handoff (phone, active, until, reason, updated_at) VALUES (?, 1, ?, ?, ?) "
+        "ON CONFLICT (phone) DO UPDATE SET active=1, until=excluded.until, "
+        "reason=excluded.reason, updated_at=excluded.updated_at",
+        (phone, until, reason, now.isoformat()),
+    )
+    return until
+
+
+async def release_handoff(db: aiosqlite.Connection, phone: str) -> None:
+    await db.execute("UPDATE handoff SET active = 0, updated_at = ? WHERE phone = ?",
+                     (datetime.now(UTC).isoformat(), phone))
+
+
+async def has_active_handoff(db: aiosqlite.Connection, phone: str) -> bool:
+    rows = await db.execute_fetchall("SELECT until FROM handoff WHERE phone = ? AND active = 1",
+                                    (phone,))
+    if not rows:
+        return False
+    until = rows[0]["until"]
+    if until is None:
+        return True
+    expires = datetime.fromisoformat(until)
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=UTC)
+    if expires > datetime.now(UTC):
+        return True
+    await release_handoff(db, phone)
+    return False
+
+
+async def count_recent_replies(db: aiosqlite.Connection, phone: str) -> int:
+    cutoff = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    rows = await db.execute_fetchall("SELECT COUNT(*) FROM reply_log WHERE phone = ? AND at > ?",
+                                    (phone, cutoff))
+    return rows[0][0]
+
+
+async def log_reply(db: aiosqlite.Connection, phone: str) -> None:
+    await db.execute("INSERT INTO reply_log (phone, at) VALUES (?, ?)",
+                     (phone, datetime.now(UTC).isoformat()))
+
+
+async def create_lead(db: aiosqlite.Connection, phone: str, name: str | None) -> bool:
+    now = datetime.now(UTC).isoformat()
+    async with db.execute(
+        "INSERT INTO leads (phone, name, created_at, updated_at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT (phone) DO NOTHING", (phone, name, now, now)
+    ) as cursor:
+        return cursor.rowcount == 1
+
+
+async def discard_new_lead(db: aiosqlite.Connection, phone: str) -> None:
+    await db.execute("DELETE FROM leads WHERE phone = ?", (phone,))
+
+
+async def list_leads(db: aiosqlite.Connection) -> list[dict]:
+    rows = await db.execute_fetchall("SELECT * FROM leads ORDER BY created_at DESC, phone")
+    return [dict(row) for row in rows]
+
+
+async def get_lead(db: aiosqlite.Connection, phone: str) -> dict | None:
+    rows = await db.execute_fetchall("SELECT * FROM leads WHERE phone = ?", (phone,))
+    return dict(rows[0]) if rows else None
+
+
+async def delete_lead_data(data_dir: Path, phone: str) -> None:
+    # Use a dedicated connection so other requests cannot join this transaction.
+    checkpoint_path = data_dir / "checkpoints.sqlite"
+    async with aiosqlite.connect(data_dir / "app.sqlite", uri=True) as db:
+        try:
+            if await _has_checkpoints(checkpoint_path, db):
+                tables = await db.execute_fetchall(
+                    "SELECT name FROM history.sqlite_master WHERE type = 'table' "
+                    "AND name IN ('checkpoints', 'writes')"
+                )
+                for (table,) in tables:
+                    await db.execute(f"DELETE FROM history.{table} WHERE thread_id = ?", (phone,))
+            await db.execute("DELETE FROM leads WHERE phone = ?", (phone,))
+            await db.execute("DELETE FROM handoff WHERE phone = ?", (phone,))
+            await db.commit()
+        except BaseException:
+            await db.rollback()
+            raise
+
+
+async def _has_checkpoints(path: Path, db: aiosqlite.Connection) -> bool:
+    # M2 may have no checkpoint file. mode=rw keeps an erase request from creating one.
+    uri = path.resolve().as_uri() + "?mode=rw"
+    try:
+        await db.execute("ATTACH DATABASE ? AS history", (uri,))
+    except aiosqlite.OperationalError:
+        if path.exists():
+            raise
+        return False
+    return True

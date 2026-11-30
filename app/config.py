@@ -23,8 +23,8 @@ class Settings(BaseSettings):
     webhook_token: SecretStr = SecretStr("")
     admin_token: SecretStr = SecretStr("")
     dry_run: bool = True
-    debounce_seconds: int = 3
-    max_debounce_seconds: int = 10
+    debounce_seconds: float = 3
+    max_debounce_seconds: float = 10
     handoff_hours: int = 48
     max_replies_per_hour: int = 30
     alert_channels: str = "email"

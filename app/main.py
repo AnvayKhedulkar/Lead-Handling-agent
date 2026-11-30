@@ -1,5 +1,5 @@
-"""Serve the health check and authenticated Gupshup webhook.
-Open a shared SQLite connection and outbound HTTP client for the app lifespan.
+"""Serve the health check, admin API and authenticated Gupshup webhook.
+Open the database, outbound client and message pipeline for the app lifespan.
 """
 
 from collections.abc import AsyncIterator
@@ -8,13 +8,15 @@ import hmac
 import logging
 
 import aiosqlite
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 import httpx
 
+from app.admin import router as admin_router
 from app.config import Settings
-from app.gupshup.formatting import to_whatsapp
 from app.gupshup.inbound import parse_inbound
 from app.gupshup.outbound import GupshupClient
+from app.pipeline.debounce import Debouncer
+from app.pipeline.handler import MessageHandler
 from app.store.db import claim_message, initialize
 
 logger = logging.getLogger(__name__)
@@ -46,12 +48,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await initialize(db)
                 app.state.settings = config
                 app.state.db = db
-                app.state.outbound = GupshupClient(config, http)
-                yield
+                outbound = GupshupClient(config, http)
+                handler = MessageHandler(config, db, outbound)
+                debouncer = Debouncer(
+                    handler.handle_batch, config.debounce_seconds, config.max_debounce_seconds
+                )
+                app.state.debouncer = debouncer
+                try:
+                    yield
+                finally:
+                    await debouncer.close()
         finally:
             access_logger.removeFilter(redact_query)
 
     app = FastAPI(lifespan=lifespan)
+    app.include_router(admin_router)
 
     def verify_token(request: Request) -> None:
         expected = request.app.state.settings.webhook_token.get_secret_value()
@@ -69,7 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return Response(status_code=200)
 
     @app.post("/webhook/gupshup")
-    async def receive_webhook(request: Request, background_tasks: BackgroundTasks) -> Response:
+    async def receive_webhook(request: Request) -> Response:
         verify_token(request)
         try:
             message = parse_inbound(await request.json())
@@ -81,23 +92,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if message is None:
             logger.info("Ignoring non-message Gupshup event")
             return Response(status_code=200)
-        if not await claim_message(request.app.state.db, message.id):
-            return Response(status_code=200)
-
-        reply = message.text
-        if reply is None:
-            reply = "I can only respond to text messages for now."
-        background_tasks.add_task(deliver_echo, request.app.state.outbound, message.sender.phone, reply)
+        state = request.app.state
+        try:
+            if await claim_message(state.db, message.id):
+                state.debouncer.enqueue(message)
+        except aiosqlite.Error as error:
+            logger.error("Unable to claim webhook message (%s)", type(error).__name__)
         return Response(status_code=200)
 
     return app
-
-
-async def deliver_echo(outbound: GupshupClient, phone: str, text: str) -> None:
-    try:
-        await outbound.send_text(phone, to_whatsapp(text))
-    except (httpx.HTTPError, OSError) as error:
-        logger.error("WhatsApp delivery failed (%s)", type(error).__name__)
 
 
 app = create_app()

@@ -12,8 +12,6 @@ from uuid import uuid4
 import httpx
 
 from app.config import Settings
-from app.gupshup.formatting import to_whatsapp
-from app.gupshup.outbound import MAX_TEXT_LENGTH
 
 WEBHOOK_URL = "http://localhost:8000/webhook/gupshup"
 
@@ -43,21 +41,32 @@ def _read_replies(path: Path, offset: int, phone: str) -> tuple[int, list[str]]:
     return offset, replies
 
 
-async def _show_replies(path: Path, offset: int, phone: str, expected: int) -> int:
-    async with asyncio.timeout(10):
-        while expected:
-            offset, replies = await asyncio.to_thread(_read_replies, path, offset, phone)
-            for reply in replies:
-                print(reply, flush=True)
-            expected = max(0, expected - len(replies))
-            if expected:
-                await asyncio.sleep(0.1)
+async def _show_replies(settings: Settings, offset: int, phone: str) -> int:
+    loop = asyncio.get_running_loop()
+    quiet = min(settings.debounce_seconds, settings.max_debounce_seconds)
+    ready_at = loop.time() + quiet
+    deadline = ready_at + 2
+    last_reply_at = None
+    # A burst may yield one merged reply, several chunks, or no reply at all.
+    while loop.time() < deadline:
+        offset, replies = await asyncio.to_thread(
+            _read_replies, settings.outbox_path, offset, phone
+        )
+        for reply in replies:
+            print(reply, flush=True)
+        if replies:
+            last_reply_at = loop.time()
+        if last_reply_at is not None and loop.time() >= max(ready_at, last_reply_at) + 0.2:
+            break
+        await asyncio.sleep(0.1)
+    if last_reply_at is None:
+        print("No dry-run reply received.", file=sys.stderr)
     return offset
 
 
 async def _send(
     http: httpx.AsyncClient, settings: Settings, args: argparse.Namespace, message: str
-) -> int:
+) -> None:
     response = await http.post(
         WEBHOOK_URL,
         params={"token": settings.webhook_token.get_secret_value()},
@@ -72,30 +81,27 @@ async def _send(
         },
     )
     response.raise_for_status()
-    text_length = len(to_whatsapp(message))
-    return max(1, (text_length + MAX_TEXT_LENGTH - 1) // MAX_TEXT_LENGTH)
 
 
 async def _simulate(args: argparse.Namespace, settings: Settings) -> None:
     path = settings.outbox_path
     offset = await asyncio.to_thread(_outbox_size, path) if settings.dry_run else 0
     async with httpx.AsyncClient(trust_env=False) as http:
-        expected = 0
         for index, message in enumerate(args.messages):
             if index:
                 await asyncio.sleep(0.5)
-            expected += await _send(http, settings, args, message)
-        if settings.dry_run:
-            offset = await _show_replies(path, offset, args.phone, expected)
+            await _send(http, settings, args, message)
+        if settings.dry_run and args.messages:
+            offset = await _show_replies(settings, offset, args.phone)
 
         while args.chat:
             try:
                 message = await asyncio.to_thread(input, "> ")
             except EOFError:
                 break
-            expected = await _send(http, settings, args, message)
+            await _send(http, settings, args, message)
             if settings.dry_run:
-                offset = await _show_replies(path, offset, args.phone, expected)
+                offset = await _show_replies(settings, offset, args.phone)
 
 
 def main() -> int:
@@ -114,9 +120,6 @@ def main() -> int:
         return 1
     except httpx.RequestError:
         print("Could not reach the local webhook on port 8000.", file=sys.stderr)
-        return 1
-    except TimeoutError:
-        print("Timed out waiting for the dry-run reply.", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130

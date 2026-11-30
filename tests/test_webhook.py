@@ -1,7 +1,8 @@
-"""Exercise the M1 webhook through FastAPI with temporary local storage.
+"""Exercise the webhook through FastAPI with temporary local storage.
 Use an in-process client and verify that dry-run delivery makes no HTTP calls.
 """
 
+import asyncio
 import json
 import logging
 
@@ -13,6 +14,7 @@ import respx
 from app.config import Settings
 from app.gupshup.inbound import parse_inbound
 from app.main import create_app
+from app.pipeline.handler import PRIVACY_NOTICE
 
 
 WEBHOOK = "/webhook/gupshup"
@@ -22,7 +24,10 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.fixture
 def settings(tmp_path):
-    return Settings(_env_file=None, webhook_token=TOKEN, dry_run=True, data_dir=tmp_path)
+    return Settings(
+        _env_file=None, webhook_token=TOKEN, dry_run=True, data_dir=tmp_path,
+        debounce_seconds=0.03, max_debounce_seconds=0.1,
+    )
 
 
 @pytest_asyncio.fixture
@@ -96,7 +101,7 @@ async def test_echo_is_sent_once_across_restarts(settings):
 
     entry, = map(json.loads, settings.outbox_path.read_text(encoding="utf-8").splitlines())
     assert entry["to"] == "15550100100"
-    assert entry["text"] == "Hello *there*"
+    assert entry["text"] == f"{PRIVACY_NOTICE}\nHello *there*"
     assert entry["at"]
 
 
@@ -105,8 +110,11 @@ async def test_non_text_message_gets_text_only_reply(client, settings):
         WEBHOOK, params={"token": TOKEN}, json=callback("audio", {"url": "https://example.test/audio"})
     )
     assert response.status_code == 200
+    async with asyncio.timeout(2):
+        while not settings.outbox_path.exists() or not settings.outbox_path.stat().st_size:
+            await asyncio.sleep(0.01)
     entry = json.loads(settings.outbox_path.read_text(encoding="utf-8"))
-    assert entry["text"] == "I can only respond to text messages for now."
+    assert entry["text"] == f"{PRIVACY_NOTICE}\nI can only respond to text messages for now."
 
 
 @pytest.mark.parametrize(
