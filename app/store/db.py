@@ -7,6 +7,15 @@ from pathlib import Path
 
 import aiosqlite
 
+OWNER_HANDOFF_COLUMNS = (
+    "visit_listing_id", "visit_date", "visit_time", "handoff_reason", "alerted_at",
+)
+ALERT_COLUMNS = {
+    "alert_status": "TEXT CHECK (alert_status IN ('pending', 'sent', 'failed'))",
+    "alert_attempts": "INTEGER NOT NULL DEFAULT 0",
+    "alert_retry_at": "TEXT",
+}
+
 
 async def initialize(db: aiosqlite.Connection) -> None:
     db.row_factory = aiosqlite.Row
@@ -15,7 +24,8 @@ async def initialize(db: aiosqlite.Connection) -> None:
         CREATE TABLE IF NOT EXISTS leads (
             phone TEXT PRIMARY KEY, name TEXT, intent TEXT, budget TEXT,
             preferred_location TEXT, property_type TEXT, listing_id TEXT,
-            timeline TEXT, purpose TEXT, summary TEXT, last_alerted_intent TEXT,
+            timeline TEXT, purpose TEXT, summary TEXT, visit_listing_id TEXT,
+            visit_date TEXT, visit_time TEXT, handoff_reason TEXT, alerted_at TEXT,
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS handoff (
@@ -30,6 +40,14 @@ async def initialize(db: aiosqlite.Connection) -> None:
         CREATE INDEX IF NOT EXISTS reply_log_phone_at ON reply_log (phone, at);
         """
     )
+    # Keep existing lead records and make startup safe after a partial migration.
+    columns = {row["name"] for row in await db.execute_fetchall("PRAGMA table_info(leads)")}
+    for column in OWNER_HANDOFF_COLUMNS:
+        if column not in columns:
+            await db.execute(f"ALTER TABLE leads ADD COLUMN {column} TEXT")
+    for column, definition in ALERT_COLUMNS.items():
+        if column not in columns:
+            await db.execute(f"ALTER TABLE leads ADD COLUMN {column} {definition}")
     now = datetime.now(UTC)
     await db.execute("DELETE FROM processed_messages WHERE received_at < ?",
                      ((now - timedelta(days=7)).isoformat(),))
@@ -121,7 +139,8 @@ async def upsert_lead(db: aiosqlite.Connection, phone: str, changes: dict[str, s
     columns = [
         field for field in (
             "name", "intent", "budget", "preferred_location", "property_type",
-            "listing_id", "timeline", "purpose",
+            "listing_id", "timeline", "purpose", "summary", "visit_listing_id", "visit_date",
+            "visit_time", "handoff_reason",
         )
         if field in changes
     ]
@@ -139,18 +158,76 @@ async def upsert_lead(db: aiosqlite.Connection, phone: str, changes: dict[str, s
     )
 
 
+async def record_owner_handoff(
+    data_dir: Path, phone: str, hours: int, reason: str, changes: dict[str, str],
+) -> bool:
+    # Keep the lead, handoff and alert scheduling in the same transaction.
+    async with aiosqlite.connect(data_dir / "app.sqlite") as db:
+        await upsert_lead(db, phone, {**changes, "handoff_reason": reason})
+        await start_handoff(db, phone, hours, reason)
+        now = datetime.now(UTC)
+        cutoff = (now - timedelta(hours=hours)).isoformat()
+        # Older databases recorded alert attempts. Only a confirmed sent status deduplicates.
+        async with db.execute(
+            "UPDATE leads SET alert_status = 'pending', alert_attempts = 0, alert_retry_at = ?, "
+            "alerted_at = CASE WHEN alert_status IS NOT NULL THEN alerted_at END "
+            "WHERE phone = ? AND alert_status IS NOT 'pending' "
+            "AND (alert_status IS NOT 'sent' OR alerted_at <= ?)",
+            (now.isoformat(), phone, cutoff),
+        ) as cursor:
+            scheduled = cursor.rowcount == 1
+        await db.commit()
+        return scheduled
+
+
+async def next_owner_alert(db: aiosqlite.Connection) -> tuple[str, str] | None:
+    rows = await db.execute_fetchall(
+        "SELECT phone, alert_retry_at FROM leads WHERE alert_status = 'pending' "
+        "ORDER BY alert_retry_at LIMIT 1"
+    )
+    return (rows[0]["phone"], rows[0]["alert_retry_at"]) if rows else None
+
+
+async def due_owner_alert(db: aiosqlite.Connection, phone: str) -> tuple[dict, int] | None:
+    rows = await db.execute_fetchall(
+        "SELECT * FROM leads WHERE phone = ? AND alert_status = 'pending' AND alert_retry_at <= ?",
+        (phone, datetime.now(UTC).isoformat()),
+    )
+    return (_public_lead(rows[0]), rows[0]["alert_attempts"]) if rows else None
+
+
+async def finish_owner_alert(
+    db: aiosqlite.Connection, phone: str, attempts: int, sent: bool, retry_after: int | None,
+) -> None:
+    now = datetime.now(UTC)
+    status = "sent" if sent else "failed"
+    retry_at = None
+    if retry_after is not None:
+        status = "pending"
+        retry_at = (now + timedelta(seconds=retry_after)).isoformat()
+    await db.execute(
+        "UPDATE leads SET alert_status = ?, alert_attempts = ?, alert_retry_at = ?, updated_at = ?, "
+        "alerted_at = CASE WHEN ? THEN ? ELSE alerted_at END WHERE phone = ?",
+        (status, attempts, retry_at, now.isoformat(), sent, now.isoformat(), phone),
+    )
+
+
 async def discard_new_lead(db: aiosqlite.Connection, phone: str) -> None:
     await db.execute("DELETE FROM leads WHERE phone = ?", (phone,))
 
 
 async def list_leads(db: aiosqlite.Connection) -> list[dict]:
     rows = await db.execute_fetchall("SELECT * FROM leads ORDER BY created_at DESC, phone")
-    return [dict(row) for row in rows]
+    return [_public_lead(row) for row in rows]
 
 
 async def get_lead(db: aiosqlite.Connection, phone: str) -> dict | None:
     rows = await db.execute_fetchall("SELECT * FROM leads WHERE phone = ?", (phone,))
-    return dict(rows[0]) if rows else None
+    return _public_lead(rows[0]) if rows else None
+
+
+def _public_lead(row: aiosqlite.Row) -> dict:
+    return {key: row[key] for key in row.keys() if key not in ("alert_attempts", "alert_retry_at")}
 
 
 async def delete_lead_data(data_dir: Path, phone: str) -> None:

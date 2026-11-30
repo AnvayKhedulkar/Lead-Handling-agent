@@ -82,7 +82,7 @@ class MessageHandler:
                 await self._send(phone, ERROR_REPLY, first_contact)
             except Exception as delivery_error:
                 logger.error("Fallback delivery failed (%s)", type(delivery_error).__name__)
-                if first_contact:
+                if first_contact and not await store.has_active_handoff(self.db, phone):
                     # Let the next successful first-contact reply carry the notice.
                     await store.discard_new_lead(self.db, phone)
                 return

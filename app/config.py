@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://openrouter.ai/api/v1"
     llm_model: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
     business_name: str = ""
+    owner_name: str = ""
     gupshup_api_key: SecretStr = SecretStr("")
     gupshup_app_name: str = ""
     gupshup_source_number: str = ""
@@ -28,8 +29,8 @@ class Settings(BaseSettings):
     handoff_hours: int = 48
     max_replies_per_hour: int = 30
     alert_channels: str = "email"
-    sales_team_numbers: str = ""
-    sales_alert_template_id: str = ""
+    owner_numbers: str = ""
+    owner_alert_template_id: str = ""
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""

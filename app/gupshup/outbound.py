@@ -32,7 +32,7 @@ class GupshupClient:
         for start in range(0, max(len(text), 1), MAX_TEXT_LENGTH):
             chunk = text[start:start + MAX_TEXT_LENGTH]
             if self.settings.dry_run:
-                await self._record(phone, text=chunk)
+                await self.record_dry_run(phone, text=chunk)
             else:
                 await self._post(
                     self.settings.gupshup_api_url,
@@ -43,7 +43,7 @@ class GupshupClient:
     async def send_template(self, phone: str, template_id: str, params: list[str]) -> None:
         template = {"id": template_id, "params": params}
         if self.settings.dry_run:
-            await self._record(phone, template=template)
+            await self.record_dry_run(phone, template=template)
         else:
             await self._post(
                 self.settings.gupshup_template_api_url,
@@ -51,13 +51,13 @@ class GupshupClient:
                 template=json.dumps(template, ensure_ascii=False),
             )
 
-    async def _record(self, phone: str, **message: object) -> None:
-        entry = {"to": phone, **message, "at": datetime.now(UTC).isoformat()}
+    async def record_dry_run(self, recipient: str, **message: object) -> None:
+        entry = {"to": recipient, **message, "at": datetime.now(UTC).isoformat()}
         async with self.outbox_lock:
             await asyncio.to_thread(
                 _append_line, self.settings.outbox_path, json.dumps(entry, ensure_ascii=False)
             )
-        logger.info("Recorded dry-run WhatsApp delivery")
+        logger.info("Recorded dry-run delivery")
 
     async def _post(self, url: str, phone: str, **message: str) -> None:
         form = {

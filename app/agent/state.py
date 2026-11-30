@@ -7,6 +7,7 @@ from typing import Literal, NotRequired
 from langgraph.graph import MessagesState
 
 Intent = Literal["Unknown", "Low", "Probable", "Interested"]
+HandoffReason = Literal["site_visit", "callback"]
 
 
 class LeadState(MessagesState):
@@ -20,3 +21,6 @@ class LeadState(MessagesState):
     listing_id: NotRequired[str]
     timeline: NotRequired[str]
     purpose: NotRequired[str]
+    visit_listing_id: NotRequired[str]
+    visit_date: NotRequired[str]
+    visit_time: NotRequired[str]

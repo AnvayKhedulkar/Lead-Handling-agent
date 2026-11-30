@@ -1,6 +1,6 @@
 # SPEC: Real Estate WhatsApp Lead Agent
 
-A WhatsApp sales assistant for a real-estate builder or broker. It answers questions about the client's projects, qualifies leads (budget, location, BHK, timeline), alerts the sales team about promising leads, and steps aside when a human takes over.
+A WhatsApp sales assistant for a real-estate builder or broker with no sales team: the owner handles every serious lead personally. It answers questions about the client's projects, qualifies leads (budget, location, BHK, timeline), books site-visit requests, alerts the owner only for confirmed visit or callback requests, and steps aside while the owner takes over.
 
 Customers message the business's WhatsApp number (via Gupshup). Gupshup calls our webhook, our agent replies through Gupshup's API.
 
@@ -32,10 +32,10 @@ app/
   agent/
     state.py           LeadState
     prompts.py         System prompt
-    tools.py           search_listings, update_lead, handoff_to_sales
+    tools.py           search_listings, update_lead, handoff_to_owner
     graph.py           build_graph(checkpointer)
   store/db.py          aiosqlite schema + queries
-  alerts/notify.py     notify_sales(lead)
+  alerts/notify.py     notify_owner(lead)
 data/listings.json     Property data (sample, fictional)
 scripts/simulate.py    Fake Gupshup client for local testing
 tests/
@@ -84,7 +84,7 @@ Messages arriving while a run is in progress are buffered and processed in the n
 `**x**`→`*x*`; `# Heading`→`*Heading*`; tables → `- ` bullet lines; strip code fences; collapse 3+ newlines to 2; trim.
 
 ### 4.4 Database (`data/app.sqlite`)
-- `leads(phone PK, name, intent, budget, preferred_location, property_type, listing_id, timeline, purpose, summary, last_alerted_intent, created_at, updated_at)`
+- `leads(phone PK, name, intent, budget, preferred_location, property_type, listing_id, timeline, purpose, summary, visit_listing_id, visit_date, visit_time, handoff_reason, alerted_at, created_at, updated_at)`
 - `handoff(phone PK, active INT, until TEXT, reason, updated_at)`
 - `processed_messages(msg_id PK, received_at)`: prune rows older than 7 days on startup
 - `optouts(phone PK, at)`
@@ -99,35 +99,42 @@ Messages arriving while a run is in progress are buffered and processed in the n
 Privacy notice (first reply only, one line): we store your chat and requirements to help with your property search; reply STOP to opt out or DELETE MY DATA to erase.
 
 ### 4.6 Agent
-- `LeadState` = `MessagesState` + `phone`, `customer_name`, `intent` (`Unknown|Low|Probable|Interested`, default `Unknown`), `budget`, `preferred_location`, `property_type`, `listing_id`, `timeline`, `purpose`, `handed_off` (bool).
-- Graph: `agent` node (LLM with bound tools) ⇄ `ToolNode`; route to END when there are no tool calls; END right after a successful `handoff_to_sales`.
+- `LeadState` = `MessagesState` + `phone`, `customer_name`, `intent` (`Unknown|Low|Probable|Interested`, default `Unknown`), `budget`, `preferred_location`, `property_type`, `listing_id`, `timeline`, `purpose`, `visit_listing_id`, `visit_date`, `visit_time`, `handed_off` (bool).
+- Graph: `agent` node (LLM with bound tools) ⇄ `ToolNode`; route to END when there are no tool calls; END right after a successful `handoff_to_owner`.
 - Model: `ChatOpenAI(base_url=LLM_BASE_URL, api_key=OPENROUTER_API_KEY, model=LLM_MODEL, temperature=0.3)`.
 - Tools update state by returning `Command(update=...)` (with `InjectedToolCallId`), and also upsert the `leads` table.
 
 Tools:
 - `search_listings(location?, bhk?, max_budget_lakh?, query?)`: filters `data/listings.json`, returns the top 3 as compact text. The only source of project facts.
-- `update_lead(intent?, budget?, preferred_location?, property_type?, listing_id?, timeline?, purpose?, name?)`: saves what the customer revealed.
-- `handoff_to_sales(summary, reason, needs_human: bool)`: upserts the lead summary, calls `notify_sales` (once per lead per intent level, using `last_alerted_intent`), and if `needs_human`, sets handoff active until now + `HANDOFF_HOURS`. Returns text telling the customer a sales executive will contact them on this number shortly.
+- `update_lead(intent?, budget?, preferred_location?, property_type?, listing_id?, timeline?, purpose?, name?, visit_listing_id?, visit_date?, visit_time?)`: saves what the customer revealed.
+- `handoff_to_owner(reason: "site_visit" | "callback", summary)`: the only way a conversation reaches the owner. Validates before acting and returns an error string (so the model asks for what's missing) if:
+  - `reason == "site_visit"` and `visit_listing_id`, `visit_date` or `visit_time` is missing in state, or the listing id isn't in `listings.json`;
+  - budget and property type are both unknown.
+  On success: upserts the lead (`summary`, `handoff_reason`, `alerted_at`), calls `notify_owner` (skip if already alerted for this lead within `HANDOFF_HOURS`), sets handoff active until now + `HANDOFF_HOURS`, sets `handed_off`. Returns text telling the customer `{OWNER_NAME}` will contact them on this number to confirm.
 
 Intent rules (put in the prompt):
 - **Low**: browsing, no budget/timeline, timeline over 6 months, or price curiosity only.
 - **Probable**: at least 2 of budget/location/BHK/timeline shared and timeline ≤ 6 months, or detailed questions about one listing.
-- **Interested**: asks for a site visit, callback, final price or booking, or timeline ≤ 3 months with budget matching a listing.
+- **Interested**: wants to see a property, asks for final price or booking, or timeline ≤ 3 months with budget matching a listing.
 
-Actions: **Probable** → `handoff_to_sales(needs_human=false)` (alert only; bot continues). **Interested**, a callback/site-visit request, or a request for a human → `handoff_to_sales(needs_human=true)`.
+Actions (no sales team; only the owner):
+- **Low / Probable**: keep helping and qualifying. No alert; the lead is visible via `/admin/leads`.
+- **Interested**: invite them to a site visit. Collect project, preferred day and time window, then repeat the details back and get an explicit yes. Only then call `handoff_to_owner(reason="site_visit")`.
+- **Asks to talk to the owner / for a call**: first offer a site visit. If they still want a call, collect budget or property type if missing, then `handoff_to_owner(reason="callback")`.
+- Never tell the customer a visit is "confirmed"; say it is requested and `{OWNER_NAME}` will confirm.
 
 System prompt rules:
 - Assistant for `{BUSINESS_NAME}`; only discuss its projects and buying with it (no general chit-chat, per WhatsApp policy).
-- Never invent projects, prices, availability or RERA details; use `search_listings`. If unsure, offer a callback.
+- Never invent projects, prices, availability or RERA details; use `search_listings`. If unsure, offer a site visit or a call with `{OWNER_NAME}`.
 - Ask one question at a time; collect requirements naturally; call `update_lead` whenever something new is learned.
 - Reply in the customer's language and script (English, Hindi, Marathi, Hinglish).
 - Short replies (usually under 60 words); WhatsApp formatting (`*bold*`, `- ` bullets, no tables or headers).
-- No legal, loan or discount promises; refer those to the sales team.
+- No legal, loan or discount promises; refer those to `{OWNER_NAME}`.
 
-### 4.7 Alerts (`notify_sales`)
+### 4.7 Alerts (`notify_owner`)
 - `ALERT_CHANNELS` (comma list): `email`, `whatsapp`. Default `email`.
-- Email: SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `ALERT_EMAIL_TO`). Subject: `New {intent} lead: {name} ({phone})`.
-- WhatsApp: `send_template` to each of `SALES_TEAM_NUMBERS`, template `SALES_ALERT_TEMPLATE_ID`, params `[name, phone, intent, summary≤500 chars]`.
+- Email: SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `ALERT_EMAIL_TO`). Subject: `Site visit request: {name} ({phone})` or `Callback request: {name} ({phone})`. Body: all lead fields + summary.
+- WhatsApp: `send_template` to each of `OWNER_NUMBERS`, template `OWNER_ALERT_TEMPLATE_ID`, params `[reason label, name, phone, project or "-", preferred day/time or "-", summary≤500 chars]`.
 - One channel failing must not block the others; log failures. Respect `DRY_RUN` (email is logged to the outbox too).
 
 ### 4.8 Admin (header `X-Admin-Token: ADMIN_TOKEN`)
@@ -145,7 +152,7 @@ A list of: `id`, `project_name`, `builder`, `locality`, `city`, `status` (`ready
 
 ## 5. Config (`.env`, plus `.env.example` with empty secrets)
 
-`OPENROUTER_API_KEY`, `LLM_BASE_URL=https://openrouter.ai/api/v1`, `LLM_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free`, `BUSINESS_NAME`, `GUPSHUP_API_KEY`, `GUPSHUP_APP_NAME`, `GUPSHUP_SOURCE_NUMBER`, `GUPSHUP_API_URL`, `GUPSHUP_TEMPLATE_API_URL`, `WEBHOOK_TOKEN`, `ADMIN_TOKEN`, `DRY_RUN=true`, `DEBOUNCE_SECONDS=3`, `MAX_DEBOUNCE_SECONDS=10`, `HANDOFF_HOURS=48`, `MAX_REPLIES_PER_HOUR=30`, `ALERT_CHANNELS=email`, `SALES_TEAM_NUMBERS`, `SALES_ALERT_TEMPLATE_ID`, `SMTP_HOST`, `SMTP_PORT=587`, `SMTP_USER`, `SMTP_PASSWORD`, `ALERT_EMAIL_TO`, `DATA_DIR=data`, `LOG_LEVEL=INFO`.
+`OPENROUTER_API_KEY`, `LLM_BASE_URL=https://openrouter.ai/api/v1`, `LLM_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free`, `BUSINESS_NAME`, `OWNER_NAME`, `GUPSHUP_API_KEY`, `GUPSHUP_APP_NAME`, `GUPSHUP_SOURCE_NUMBER`, `GUPSHUP_API_URL`, `GUPSHUP_TEMPLATE_API_URL`, `WEBHOOK_TOKEN`, `ADMIN_TOKEN`, `DRY_RUN=true`, `DEBOUNCE_SECONDS=3`, `MAX_DEBOUNCE_SECONDS=10`, `HANDOFF_HOURS=48`, `MAX_REPLIES_PER_HOUR=30`, `ALERT_CHANNELS=email`, `OWNER_NUMBERS`, `OWNER_ALERT_TEMPLATE_ID`, `SMTP_HOST`, `SMTP_PORT=587`, `SMTP_USER`, `SMTP_PASSWORD`, `ALERT_EMAIL_TO`, `DATA_DIR=data`, `LOG_LEVEL=INFO`.
 
 Run: `uv run uvicorn app.main:app --port 8000` (never multiple workers: debounce and locks are in memory).
 
@@ -162,12 +169,12 @@ Database (4.4), debouncer + per-phone lock (section 3), `handle_message` steps 1
 **Done when:** 3 messages within 1 s produce one merged reply; active handoff → no reply; expired handoff → reply; STOP/START/DELETE work; rate limit works; privacy notice only on the first reply.
 
 ### M3: LangGraph agent
-`LeadState`, prompt, `search_listings`, `update_lead`, graph with `AsyncSqliteSaver` (thread_id = phone), sample listings; wire into step 6. `handoff_to_sales` can be a stub that only logs.
+`LeadState`, prompt, `search_listings`, `update_lead`, graph with `AsyncSqliteSaver` (thread_id = phone), sample listings; wire into step 6. The handoff tool can be a stub that only logs.
 **Done when:** fake-model tests cover the tool calls and state updates; with a real key, the simulator conversation asks qualifying questions, quotes only listings data, and remembers context after a server restart.
 
-### M4: Handoff and alerts
-Full `handoff_to_sales` and intent actions (4.6), `notify_sales` (4.7). README: Gupshup setup (callback URL with token), suggested sales-alert template text to submit for approval ("New lead: {{1}} ({{2}}). Intent: {{3}}. Summary: {{4}}"), a cloudflared tunnel for local testing, and deployment notes (single worker, persistent disk for `data/`).
-**Done when:** Interested → alert + handoff + bot silent; Probable → alert only, once; alert channel failure is isolated; DRY_RUN covers everything.
+### M4: Owner handoff and alerts
+Replace the M3 stub with `handoff_to_owner` and the owner-only intent actions (4.6); add the new `leads` columns (migrate the existing table); update the prompt; `notify_owner` (4.7). README: Gupshup setup (callback URL with token), suggested owner-alert template text to submit for approval ("{{1}} from {{2}} ({{3}}). Project: {{4}}. Preferred: {{5}}. Notes: {{6}}"), a cloudflared tunnel for local testing, and deployment notes (single worker, persistent disk for `data/`).
+**Done when:** fake-model tests show: Probable → no alert; Interested → visit details collected, read back, and handoff only after an explicit yes; missing visit details → tool error and the bot asks; callback after a declined visit offer → callback handoff; after handoff the bot is silent and the owner is alerted once; one failing alert channel doesn't block the other; DRY_RUN covers everything.
 
 ### M5: Voice (future; do not build until asked)
 - Voice notes: `transcribe_audio(url)` downloads the Gupshup audio and runs speech-to-text with Indian-language support → `handle_message`; optional voice-note reply via text-to-speech.

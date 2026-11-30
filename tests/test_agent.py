@@ -6,14 +6,17 @@ import json
 from pathlib import Path
 
 import aiosqlite
+import httpx
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import Field
 import pytest
 
+from app.agent.alerts import OwnerAlerts
 from app.agent.graph import build_graph
 from app.config import Settings
+from app.gupshup.outbound import GupshupClient
 from app.store.db import get_lead, initialize
 
 
@@ -33,15 +36,13 @@ def call_tool(name, args):
 
 
 @pytest.mark.asyncio
-async def test_agent_tools_and_restart(tmp_path, caplog):
+async def test_agent_tools_and_restart(tmp_path):
     settings = Settings(_env_file=None, business_name="Sample Realty")
     listings = json.loads(Path("data/listings.json").read_text(encoding="utf-8"))
     model = ScriptedModel(messages=iter([
         call_tool("search_listings", {"location": "NORTH GARDEN", "bhk": 2, "max_budget_lakh": 65}),
         call_tool("update_lead", {"intent": "Probable", "budget": "65 lakh", "name": "Sam",
                                   "preferred_location": "North Garden", "timeline": "4 months"}),
-        call_tool("handoff_to_sales", {"summary": "Local test summary", "reason": "Qualified",
-                                       "needs_human": False}),
         AIMessage(content="Fictional Fern Court has a 2 BHK from 63 lakh. When would you like to move?"),
     ]))
     config = {"configurable": {"thread_id": "test-phone"}}
@@ -50,18 +51,19 @@ async def test_agent_tools_and_restart(tmp_path, caplog):
     async with (
         aiosqlite.connect(tmp_path / "app.sqlite", isolation_level=None) as db,
         AsyncSqliteSaver.from_conn_string(checkpoint_path) as saver,
+        httpx.AsyncClient() as http,
     ):
         await initialize(db)
-        graph = build_graph(settings, db, saver, listings, model)
-        with caplog.at_level("INFO", logger="app.agent.tools"):
-            result = await graph.ainvoke(
-                {"phone": "test-phone", "messages": [HumanMessage(content=query)],
-                 "intent": "Unknown", "customer_name": None, "handed_off": False},
-                config,
-            )
+        alerts = OwnerAlerts(db, GupshupClient(settings, http), listings)
+        graph = build_graph(settings, db, saver, listings, alerts, model)
+        result = await graph.ainvoke(
+            {"phone": "test-phone", "messages": [HumanMessage(content=query)],
+             "intent": "Unknown", "customer_name": None, "handed_off": False},
+            config,
+        )
         tools = [message for message in result["messages"] if isinstance(message, ToolMessage)]
         assert [message.tool_call_id for message in tools] == [
-            "search_listings", "update_lead", "handoff_to_sales",
+            "search_listings", "update_lead",
         ]
         listing = json.loads(tools[0].text)
         assert listing["project_name"] == "Fictional Fern Court"
@@ -73,9 +75,7 @@ async def test_agent_tools_and_restart(tmp_path, caplog):
         assert not result["handed_off"]
         lead = await get_lead(db, "test-phone")
         assert (lead["name"], lead["intent"], lead["timeline"]) == ("Sam", "Probable", "4 months")
-        assert lead["last_alerted_intent"] is None
-        assert "Sales handoff requested" in caplog.text
-        assert "Local test summary" not in caplog.text
+        assert lead["alerted_at"] is None
         assert "Sample Realty" in model.history[0][0].text
 
     restarted_model = ScriptedModel(messages=iter([
@@ -85,9 +85,11 @@ async def test_agent_tools_and_restart(tmp_path, caplog):
     async with (
         aiosqlite.connect(tmp_path / "app.sqlite", isolation_level=None) as db,
         AsyncSqliteSaver.from_conn_string(checkpoint_path) as saver,
+        httpx.AsyncClient() as http,
     ):
         await initialize(db)
-        graph = build_graph(settings, db, saver, listings, restarted_model)
+        alerts = OwnerAlerts(db, GupshupClient(settings, http), listings)
+        graph = build_graph(settings, db, saver, listings, alerts, restarted_model)
         result = await graph.ainvoke(
             {"messages": [HumanMessage(content="For my own use. What was my budget?")]}, config
         )

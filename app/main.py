@@ -3,7 +3,7 @@ Open the databases, agent, outbound client and message pipeline for the app life
 """
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 import asyncio
 import hmac
 import json
@@ -17,6 +17,7 @@ from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from app.admin import router as admin_router
+from app.agent.alerts import OwnerAlerts
 from app.agent.graph import build_graph
 from app.config import Settings
 from app.gupshup.inbound import parse_inbound
@@ -56,19 +57,26 @@ def create_app(settings: Settings | None = None, *, model: BaseChatModel | None 
                 # The catalog is versioned in the repo. DATA_DIR controls runtime storage.
                 catalog = Path("data/listings.json")
                 listings = json.loads(await asyncio.to_thread(catalog.read_text, encoding="utf-8"))
-                graph = build_graph(config, db, saver, listings, model)
+                outbound = GupshupClient(config, http)
+                alerts = OwnerAlerts(db, outbound, listings)
+                graph = build_graph(config, db, saver, listings, alerts, model)
                 app.state.settings = config
                 app.state.db = db
-                outbound = GupshupClient(config, http)
                 handler = MessageHandler(config, db, outbound, graph)
                 debouncer = Debouncer(
                     handler.handle_batch, config.debounce_seconds, config.max_debounce_seconds
                 )
                 app.state.debouncer = debouncer
+                alert_worker = asyncio.create_task(alerts.run(debouncer.lock_for))
                 try:
                     yield
                 finally:
-                    await debouncer.close()
+                    try:
+                        await debouncer.close()
+                    finally:
+                        alert_worker.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await alert_worker
         finally:
             access_logger.removeFilter(redact_query)
 
