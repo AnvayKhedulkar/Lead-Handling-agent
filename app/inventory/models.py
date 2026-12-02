@@ -57,6 +57,7 @@ class Unit(BaseModel):
 class Inventory(BaseModel):
     projects: list[Project]
     units: list[Unit]
+    availability_counts_complete: bool = Field(default=True, exclude=True)
 
     @model_validator(mode="after")
     def check_keys(self) -> Self:

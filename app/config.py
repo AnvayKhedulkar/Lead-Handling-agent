@@ -39,7 +39,8 @@ class Settings(BaseSettings):
     alert_email_to: str = ""
     data_dir: Path = Path("data")
     inventory_dir: Path | None = None
-    inventory_source: Literal["json"] = "json"
+    inventory_source: Literal["json", "excel"] = "json"
+    inventory_excel_path: Path = Path("data/inventory.xlsx")
     public_base_url: str = ""
     log_level: str = "INFO"
 

@@ -15,14 +15,14 @@ from app.agent.prompts import qualification_prompt
 from app.agent.state import LeadState
 from app.agent.tools import build_tools
 from app.config import Settings
-from app.inventory.models import Inventory
+from app.inventory.source import InventoryView
 
 
 def build_graph(
     config: Settings,
     db: aiosqlite.Connection,
     checkpointer: AsyncSqliteSaver,
-    inventory: Inventory,
+    inventory: InventoryView,
     alerts: OwnerAlerts,
     model: BaseChatModel | None = None,
 ) -> CompiledStateGraph:

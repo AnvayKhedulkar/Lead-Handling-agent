@@ -19,8 +19,8 @@ from langgraph.types import Command
 from app.agent.alerts import OwnerAlerts
 from app.agent.state import HandoffReason, Intent, LeadState
 from app.gupshup.outbound import BROCHURE_URL_PATH, is_brochure_filename
-from app.inventory.models import Inventory
 from app.inventory.search import find_units, format_lakh, get_unit as lookup_unit, summarize_types
+from app.inventory.source import InventoryView
 from app.store.db import (
     recently_sent_document, record_owner_handoff, record_sent_document, upsert_lead,
 )
@@ -54,9 +54,9 @@ def _brochure_exists(path: Path) -> bool:
     return path.is_file() and path.resolve().parent == path.parent.resolve()
 
 
-def build_tools(db: aiosqlite.Connection, inventory: Inventory, alerts: OwnerAlerts) -> list:
+def build_tools(db: aiosqlite.Connection, inventory: InventoryView, alerts: OwnerAlerts) -> list:
     settings = alerts.settings
-    projects = {project.id: project for project in inventory.projects}
+    current_inventory = inventory if callable(inventory) else lambda: inventory
     brochure_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
 
     @tool
@@ -71,10 +71,11 @@ def build_tools(db: aiosqlite.Connection, inventory: Inventory, alerts: OwnerAle
         Prices are base → all-in in lakh. Flat-number ranges ending in /100 advance by 100.
         Full range covers every unit in the project. Use project_id only in other tool calls.
         """
-        matches = find_units(inventory, bhk, max_budget_lakh, wing, query)
+        catalog = current_inventory()
+        matches = find_units(catalog, bhk, max_budget_lakh, wing, query)
         if matches:
-            return summarize_types(inventory, matches, max_budget_lakh=max_budget_lakh)
-        cheapest = summarize_types(inventory, inventory.units, limit=1, max_budget_lakh=max_budget_lakh)
+            return summarize_types(catalog, matches, max_budget_lakh=max_budget_lakh)
+        cheapest = summarize_types(catalog, catalog.units, limit=1, max_budget_lakh=max_budget_lakh)
         if cheapest:
             return f"No matching listings. Cheapest type in the price sheet:\n{cheapest}"
         return "No matching listings. The price sheet has no flats."
@@ -82,11 +83,12 @@ def build_tools(db: aiosqlite.Connection, inventory: Inventory, alerts: OwnerAle
     @tool
     def get_unit(wing: str, flat_no: str) -> str:
         """Look up the full price breakdown and status for one flat by wing and flat number."""
-        unit = lookup_unit(inventory, wing, flat_no)
+        catalog = current_inventory()
+        unit = lookup_unit(catalog, wing, flat_no)
         if unit is None:
             return "Flat not in the price sheet."
         owner = settings.owner_name.strip() or "the owner"
-        project = projects[unit.project_id]
+        project = next(project for project in catalog.projects if project.id == unit.project_id)
         lines = [
             f"{project.project_name}, flat {unit.flat_no} in {unit.wing} wing, {unit.bhk}BHK",
             f"Area: {unit.area_sqft} sq ft as per the price sheet",
@@ -106,7 +108,7 @@ def build_tools(db: aiosqlite.Connection, inventory: Inventory, alerts: OwnerAle
     @tool
     async def send_brochure(project_id: str, state: Annotated[LeadState, InjectedState]) -> str:
         """Send the requested project's brochure to the current WhatsApp customer."""
-        project = projects.get(project_id)
+        project = next((row for row in current_inventory().projects if row.id == project_id), None)
         filename = project.brochure_file if project else None
         if not filename or not is_brochure_filename(filename):
             return "brochure not available"
@@ -190,7 +192,7 @@ def build_tools(db: aiosqlite.Connection, inventory: Inventory, alerts: OwnerAle
             visit_time = (state.get("visit_time") or "").strip()
             if not all((project_id, visit_date, visit_time)):
                 return "Cannot request a visit yet. Ask for the missing project, day or time window."
-            if project_id not in projects:
+            if not any(project.id == project_id for project in current_inventory().projects):
                 return "Cannot request a visit for that listing ID. Look up the project in search_listings."
             changes.update(visit_listing_id=project_id, visit_date=visit_date, visit_time=visit_time)
         if not any((state.get(field) or "").strip() for field in ("budget", "property_type")):

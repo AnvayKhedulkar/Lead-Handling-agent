@@ -13,7 +13,7 @@ import aiosmtplib
 
 from app.agent.state import HandoffReason
 from app.gupshup.outbound import GupshupClient
-from app.inventory.models import Inventory
+from app.inventory.source import InventoryView
 from app.store import db as store
 
 logger = logging.getLogger(__name__)
@@ -22,11 +22,11 @@ RETRY_DELAYS = (60, 5 * 60, 15 * 60)
 
 
 class OwnerAlerts:
-    def __init__(self, db: aiosqlite.Connection, outbound: GupshupClient, inventory: Inventory) -> None:
+    def __init__(self, db: aiosqlite.Connection, outbound: GupshupClient, inventory: InventoryView) -> None:
         self.db = db
         self.outbound = outbound
         self.settings = outbound.settings
-        self.projects = {project.id: project.project_name for project in inventory.projects}
+        self.current_inventory = inventory if callable(inventory) else lambda: inventory
         self.wakeup = asyncio.Event()
 
     async def deliver_due(self, phone: str) -> None:
@@ -37,8 +37,10 @@ class OwnerAlerts:
         lead, attempts = job
         reason = lead["handoff_reason"]
         project_id = lead["visit_listing_id"] if reason == "site_visit" else lead["listing_id"]
+        project_name = next((project.project_name for project in self.current_inventory().projects
+                             if project.id == project_id), None)
         try:
-            sent = await notify_owner(self.outbound, lead, reason, self.projects.get(project_id))
+            sent = await notify_owner(self.outbound, lead, reason, project_name)
         except Exception as error:
             logger.warning("Owner alert attempt failed (%s)", type(error).__name__)
             sent = False

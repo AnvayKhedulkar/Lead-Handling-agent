@@ -21,7 +21,7 @@ from app.agent.graph import build_graph
 from app.config import Settings
 from app.gupshup.inbound import parse_inbound
 from app.gupshup.outbound import BROCHURE_URL_PATH, GupshupClient, is_brochure_filename
-from app.inventory.source import InventorySource, JsonSource
+from app.inventory.source import ExcelSource, InventorySource, InventoryStatus, JsonSource
 from app.pipeline.debounce import Debouncer
 from app.pipeline.handler import MessageHandler
 from app.store.db import claim_message, initialize
@@ -55,8 +55,12 @@ def create_app(settings: Settings | None = None, *, model: BaseChatModel | None 
         redact_query = RedactQueryString()
         access_logger.addFilter(redact_query)
         try:
-            source: InventorySource = JsonSource(config.inventory_dir or config.data_dir)
-            inventory = await source.load()
+            excel = ExcelSource(config.inventory_excel_path) if config.inventory_source == "excel" else None
+            source: InventorySource = excel or JsonSource(config.inventory_dir or config.data_dir)
+            initial_inventory = await source.load()
+            inventory = excel.current if excel else initial_inventory
+            app.state.excel_inventory = excel
+            app.state.initial_inventory_status = InventoryStatus.for_inventory(initial_inventory, [])
             await asyncio.to_thread(config.brochures_dir.mkdir, parents=True, exist_ok=True)
             async with (
                 aiosqlite.connect(config.data_dir / "app.sqlite", isolation_level=None) as db,
@@ -75,6 +79,7 @@ def create_app(settings: Settings | None = None, *, model: BaseChatModel | None 
                 )
                 app.state.debouncer = debouncer
                 alert_worker = asyncio.create_task(alerts.run(debouncer.lock_for))
+                inventory_worker = asyncio.create_task(excel.watch()) if excel else None
                 try:
                     yield
                 finally:
@@ -82,6 +87,10 @@ def create_app(settings: Settings | None = None, *, model: BaseChatModel | None 
                         await debouncer.close()
                     finally:
                         alert_worker.cancel()
+                        if inventory_worker:
+                            inventory_worker.cancel()
+                            with suppress(asyncio.CancelledError):
+                                await inventory_worker
                         with suppress(asyncio.CancelledError):
                             await alert_worker
         finally:

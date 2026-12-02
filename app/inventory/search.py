@@ -85,8 +85,10 @@ def summarize_types(
         grouped.setdefault((unit.project_id, unit.type_id), []).append(unit)
     # The range and budget warning use the full project, even if only one type matches.
     project_prices: dict[str, dict[int, list[int]]] = {}
+    type_statuses: dict[tuple[str, str], Counter[str]] = {}
     for unit in inventory.units:
         project_prices.setdefault(unit.project_id, {}).setdefault(unit.bhk, []).append(unit.total)
+        type_statuses.setdefault((unit.project_id, unit.type_id), Counter())[unit.status] += 1
     budget = Decimal(str(max_budget_lakh)) * 100_000 if max_budget_lakh is not None else None
     projects = {project.id: project for project in inventory.projects}
     lines = []
@@ -106,13 +108,16 @@ def summarize_types(
             lines.append("Budget is above every price here; do not say it fits.")
         for rows in types:
             unit = rows[0]
-            statuses = ", ".join(f"{count} {status}" for status, count in
-                                 sorted(Counter(row.status for row in rows).items()))
+            counts = type_statuses[(project_id, unit.type_id)]
+            if inventory.availability_counts_complete and not counts["unknown"]:
+                availability = f"{counts['available']} available across the entire flat type"
+            else:
+                availability = "availability unknown for the full flat type"
             base = _price_range([row.base_price for row in rows])
             total = _price_range([row.total for row in rows])
             lines.append(
                 f"Wing {unit.wing} {unit.bhk}BHK {unit.area_sqft} sqft | "
                 f"{len(rows)} flats {_flat_numbers(rows)} | "
-                f"{base}→{total} lakh | {statuses}"
+                f"{base}→{total} lakh | {availability}"
             )
     return "\n".join(lines)
