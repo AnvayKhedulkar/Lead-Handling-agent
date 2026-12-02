@@ -70,3 +70,20 @@ async def test_template_delivery(dry_run, tmp_path):
         form = parse_qs(endpoint.calls.last.request.content.decode())
         assert json.loads(form["template"][0]) == template
         assert not settings.outbox_path.exists()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_document_uses_the_message_endpoint():
+    settings = Settings(_env_file=None, dry_run=False)
+    endpoint = respx.post(settings.gupshup_api_url).respond(200)
+    url = "https://brochures.example.test/files/brochures/sample.pdf"
+    async with httpx.AsyncClient() as http:
+        await GupshupClient(settings, http).send_document(
+            "15550100200", url, "Sample brochure.pdf", "Sample brochure",
+        )
+    form = parse_qs(endpoint.calls.last.request.content.decode())
+    assert form["destination"] == ["15550100200"]
+    assert json.loads(form["message"][0]) == {
+        "type": "file", "url": url, "filename": "Sample brochure.pdf", "caption": "Sample brochure",
+    }

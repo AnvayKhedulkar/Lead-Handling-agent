@@ -25,7 +25,7 @@ async def initialize(db: aiosqlite.Connection) -> None:
             phone TEXT PRIMARY KEY, name TEXT, intent TEXT, budget TEXT,
             preferred_location TEXT, property_type TEXT, listing_id TEXT,
             timeline TEXT, purpose TEXT, summary TEXT, visit_listing_id TEXT,
-            visit_date TEXT, visit_time TEXT, handoff_reason TEXT, alerted_at TEXT,
+            visit_date TEXT, visit_time TEXT, handoff_reason TEXT, alerted_at TEXT, wing TEXT, flat_no TEXT,
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS handoff (
@@ -38,11 +38,15 @@ async def initialize(db: aiosqlite.Connection) -> None:
         CREATE TABLE IF NOT EXISTS optouts (phone TEXT PRIMARY KEY, at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS reply_log (phone TEXT NOT NULL, at TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS reply_log_phone_at ON reply_log (phone, at);
+        CREATE TABLE IF NOT EXISTS sent_documents (
+            phone TEXT NOT NULL, project_id TEXT NOT NULL, doc TEXT NOT NULL, at TEXT NOT NULL,
+            PRIMARY KEY (phone, project_id)
+        );
         """
     )
     # Keep existing lead records and make startup safe after a partial migration.
     columns = {row["name"] for row in await db.execute_fetchall("PRAGMA table_info(leads)")}
-    for column in OWNER_HANDOFF_COLUMNS:
+    for column in (*OWNER_HANDOFF_COLUMNS, "wing", "flat_no"):
         if column not in columns:
             await db.execute(f"ALTER TABLE leads ADD COLUMN {column} TEXT")
     for column, definition in ALERT_COLUMNS.items():
@@ -125,6 +129,25 @@ async def log_reply(db: aiosqlite.Connection, phone: str) -> None:
                      (phone, datetime.now(UTC).isoformat()))
 
 
+async def recently_sent_document(db: aiosqlite.Connection, phone: str, project_id: str) -> bool:
+    cutoff = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
+    rows = await db.execute_fetchall(
+        "SELECT 1 FROM sent_documents WHERE phone = ? AND project_id = ? AND at > ?",
+        (phone, project_id, cutoff),
+    )
+    return bool(rows)
+
+
+async def record_sent_document(
+    db: aiosqlite.Connection, phone: str, project_id: str, doc: str,
+) -> None:
+    await db.execute(
+        "INSERT INTO sent_documents (phone, project_id, doc, at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT (phone, project_id) DO UPDATE SET doc = excluded.doc, at = excluded.at",
+        (phone, project_id, doc, datetime.now(UTC).isoformat()),
+    )
+
+
 async def create_lead(db: aiosqlite.Connection, phone: str, name: str | None) -> bool:
     now = datetime.now(UTC).isoformat()
     async with db.execute(
@@ -140,7 +163,7 @@ async def upsert_lead(db: aiosqlite.Connection, phone: str, changes: dict[str, s
         field for field in (
             "name", "intent", "budget", "preferred_location", "property_type",
             "listing_id", "timeline", "purpose", "summary", "visit_listing_id", "visit_date",
-            "visit_time", "handoff_reason",
+            "visit_time", "handoff_reason", "wing", "flat_no",
         )
         if field in changes
     ]
@@ -244,6 +267,7 @@ async def delete_lead_data(data_dir: Path, phone: str) -> None:
                     await db.execute(f"DELETE FROM history.{table} WHERE thread_id = ?", (phone,))
             await db.execute("DELETE FROM leads WHERE phone = ?", (phone,))
             await db.execute("DELETE FROM handoff WHERE phone = ?", (phone,))
+            await db.execute("DELETE FROM sent_documents WHERE phone = ?", (phone,))
             await db.commit()
         except BaseException:
             await db.rollback()

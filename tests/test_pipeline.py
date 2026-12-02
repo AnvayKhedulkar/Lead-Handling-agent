@@ -36,10 +36,11 @@ def inbound(message_id, text, kind="text"):
 
 
 @pytest_asyncio.fixture
-async def pipeline(tmp_path):
+async def pipeline(tmp_path, fictional_inventory_dir):
     settings = Settings(
         _env_file=None, webhook_token="test-webhook", admin_token="test-admin",
-        dry_run=True, data_dir=tmp_path, debounce_seconds=0.15, max_debounce_seconds=0.3,
+        dry_run=True, data_dir=tmp_path, inventory_dir=fictional_inventory_dir,
+        debounce_seconds=0.15, max_debounce_seconds=0.3,
         max_replies_per_hour=2,
     )
     app = create_app(settings, model=EchoModel())

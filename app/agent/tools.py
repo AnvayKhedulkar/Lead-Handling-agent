@@ -2,7 +2,12 @@
 Validate requests before pausing automated replies or sending alerts.
 """
 
-import json
+import asyncio
+from datetime import UTC, datetime, timedelta
+import logging
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+from weakref import WeakValueDictionary
 from typing import Annotated, Literal
 
 import aiosqlite
@@ -13,7 +18,14 @@ from langgraph.types import Command
 
 from app.agent.alerts import OwnerAlerts
 from app.agent.state import HandoffReason, Intent, LeadState
-from app.store.db import record_owner_handoff, upsert_lead
+from app.gupshup.outbound import BROCHURE_URL_PATH, is_brochure_filename
+from app.inventory.models import Inventory
+from app.inventory.search import find_units, format_lakh, get_unit as lookup_unit, summarize_types
+from app.store.db import (
+    recently_sent_document, record_owner_handoff, record_sent_document, upsert_lead,
+)
+
+logger = logging.getLogger(__name__)
 
 ReplyLanguage = Literal["english", "hindi", "marathi", "hinglish"]
 ACKNOWLEDGMENTS = {
@@ -29,39 +41,100 @@ ACKNOWLEDGMENTS = {
 OWNER_FALLBACKS = {"english": "The owner", "hindi": "मालिक", "marathi": "मालक", "hinglish": "Owner"}
 
 
-def build_tools(db: aiosqlite.Connection, listings: list[dict], alerts: OwnerAlerts) -> list:
+def _rupees(amount: int) -> str:
+    digits = str(amount)
+    leading, last = digits[:-3], digits[-3:]
+    while len(leading) > 2:
+        last = f"{leading[-2:]},{last}"
+        leading = leading[:-2]
+    return "₹" + (f"{leading},{last}" if leading else last)
+
+
+def _brochure_exists(path: Path) -> bool:
+    return path.is_file() and path.resolve().parent == path.parent.resolve()
+
+
+def build_tools(db: aiosqlite.Connection, inventory: Inventory, alerts: OwnerAlerts) -> list:
+    settings = alerts.settings
+    projects = {project.id: project for project in inventory.projects}
+    brochure_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
 
     @tool
     def search_listings(
-        location: str | None = None,
         bhk: int | None = None,
         max_budget_lakh: float | None = None,
+        wing: str | None = None,
         query: str | None = None,
     ) -> str:
-        """Find up to three catalog listings by location, unit size, budget in lakh, or keywords."""
-        matches = []
-        for listing in listings:
-            if location and location.strip().casefold() not in (
-                f"{listing['locality']} {listing['city']}".casefold()
-            ):
-                continue
-            if query:
-                searchable = json.dumps(listing, ensure_ascii=False).casefold()
-                if any(word not in searchable for word in query.casefold().split()):
-                    continue
+        """Find unit types by BHK, all-in budget in lakh, wing, or project and location keywords.
 
-            # BHK and budget must match the same unit, not two units in one project.
-            units = [
-                unit for unit in listing["units"]
-                if (bhk is None or unit["bhk"] == bhk)
-                and (max_budget_lakh is None or unit["price_min_lakh"] <= max_budget_lakh)
-            ]
-            if units:
-                matches.append(json.dumps({**listing, "units": units}, ensure_ascii=False,
-                                          separators=(",", ":")))
-            if len(matches) == 3:
-                break
-        return "\n".join(matches) if matches else "No matching listings in the catalog."
+        Prices are base → all-in in lakh. Flat-number ranges ending in /100 advance by 100.
+        """
+        matches = find_units(inventory, bhk, max_budget_lakh, wing, query)
+        if matches:
+            return summarize_types(inventory, matches)
+        cheapest = summarize_types(inventory, inventory.units, limit=1)
+        if cheapest:
+            return f"No matching listings. Cheapest type in the price sheet:\n{cheapest}"
+        return "No matching listings. The price sheet has no flats."
+
+    @tool
+    def get_unit(wing: str, flat_no: str) -> str:
+        """Look up the full price breakdown and status for one flat by wing and flat number."""
+        unit = lookup_unit(inventory, wing, flat_no)
+        if unit is None:
+            return "Flat not in the price sheet."
+        owner = settings.owner_name.strip() or "the owner"
+        project = projects[unit.project_id]
+        lines = [
+            f"{project.project_name}, flat {unit.flat_no} in {unit.wing} wing, {unit.bhk}BHK",
+            f"Area: {unit.area_sqft} sq ft as per the price sheet",
+            f"Base price: {_rupees(unit.base_price)}",
+            f"GST: {_rupees(unit.gst)}",
+            f"Light and water: {_rupees(unit.light_water)}",
+            f"Legal: {_rupees(unit.legal)}",
+            f"Maintenance: {_rupees(unit.maintenance)}",
+            f"Registration and stamp duty: price sheet shows {_rupees(unit.reg_stamp)}; {owner} will confirm",
+            f"Total: {_rupees(unit.total)} ({format_lakh(unit.total)} lakh) as per the price sheet",
+            f"Status: {unit.status}",
+        ]
+        if unit.status == "unknown":
+            lines.append(f"Availability is confirmed by {owner}.")
+        return "\n".join(lines)
+
+    @tool
+    async def send_brochure(project_id: str, state: Annotated[LeadState, InjectedState]) -> str:
+        """Send the requested project's brochure to the current WhatsApp customer."""
+        project = projects.get(project_id)
+        filename = project.brochure_file if project else None
+        if not filename or not is_brochure_filename(filename):
+            return "brochure not available"
+        phone = state["phone"]
+        # Multiple tool calls in one turn can run concurrently even when webhook batches are serialized.
+        lock = brochure_locks.setdefault((phone, project_id), asyncio.Lock())
+        async with lock:
+            try:
+                if not await asyncio.to_thread(_brochure_exists, settings.brochures_dir / filename):
+                    return "brochure not available"
+                if await recently_sent_document(db, phone, project_id):
+                    return "already sent"
+                last_message = state.get("last_message_at")
+                if last_message is None or datetime.now(UTC) - last_message >= timedelta(hours=24):
+                    return "The WhatsApp document window has closed. Offer details in chat instead."
+                base_url = settings.public_base_url.strip().rstrip("/")
+                parsed = urlsplit(base_url)
+                if parsed.scheme != "https" or not parsed.hostname or parsed.query or parsed.fragment:
+                    return "Brochure could not be sent. Offer details in chat instead."
+                url = f"{base_url}{BROCHURE_URL_PATH}/{quote(filename)}"
+                await alerts.outbound.send_document(
+                    phone, url, f"{project.project_name} brochure.pdf",
+                    caption=f"{project.project_name} brochure",
+                )
+                await record_sent_document(db, phone, project_id, filename)
+            except Exception as error:
+                logger.warning("Brochure delivery failed (%s)", type(error).__name__)
+                return "Brochure could not be sent. Offer details in chat instead."
+        return "brochure sent"
 
     @tool
     async def update_lead(
@@ -78,13 +151,15 @@ def build_tools(db: aiosqlite.Connection, listings: list[dict], alerts: OwnerAle
         visit_listing_id: str | None = None,
         visit_date: str | None = None,
         visit_time: str | None = None,
+        wing: str | None = None,
+        flat_no: str | None = None,
     ) -> Command:
         """Save newly learned customer requirements and intent. Omit fields that have not changed."""
         fields = {
             "intent": intent, "budget": budget, "preferred_location": preferred_location,
             "property_type": property_type, "listing_id": listing_id, "timeline": timeline,
             "purpose": purpose, "name": name, "visit_listing_id": visit_listing_id,
-            "visit_date": visit_date, "visit_time": visit_time,
+            "visit_date": visit_date, "visit_time": visit_time, "wing": wing, "flat_no": flat_no,
         }
         changes = {field: value for field, value in fields.items() if value is not None}
         await upsert_lead(db, phone, changes)
@@ -114,7 +189,7 @@ def build_tools(db: aiosqlite.Connection, listings: list[dict], alerts: OwnerAle
             visit_time = (state.get("visit_time") or "").strip()
             if not all((project_id, visit_date, visit_time)):
                 return "Cannot request a visit yet. Ask for the missing project, day or time window."
-            if project_id not in alerts.projects:
+            if project_id not in projects:
                 return "Cannot request a visit for that listing ID. Look up the project in search_listings."
             changes.update(visit_listing_id=project_id, visit_date=visit_date, visit_time=visit_time)
         if not any((state.get(field) or "").strip() for field in ("budget", "property_type")):
@@ -135,4 +210,4 @@ def build_tools(db: aiosqlite.Connection, listings: list[dict], alerts: OwnerAle
             )],
         })
 
-    return [search_listings, update_lead, handoff_to_owner]
+    return [search_listings, get_unit, send_brochure, update_lead, handoff_to_owner]

@@ -15,17 +15,18 @@ from app.agent.prompts import qualification_prompt
 from app.agent.state import LeadState
 from app.agent.tools import build_tools
 from app.config import Settings
+from app.inventory.models import Inventory
 
 
 def build_graph(
     config: Settings,
     db: aiosqlite.Connection,
     checkpointer: AsyncSqliteSaver,
-    listings: list[dict],
+    inventory: Inventory,
     alerts: OwnerAlerts,
     model: BaseChatModel | None = None,
 ) -> CompiledStateGraph:
-    tools = build_tools(db, listings, alerts)
+    tools = build_tools(db, inventory, alerts)
     if model is None and config.openrouter_api_key.get_secret_value():
         model = ChatOpenAI(
             base_url=config.llm_base_url,

@@ -2,6 +2,7 @@
 Use the same qualification fields as the leads table.
 """
 
+from datetime import datetime
 from typing import Literal, NotRequired
 
 from langgraph.graph import MessagesState
@@ -24,3 +25,6 @@ class LeadState(MessagesState):
     visit_listing_id: NotRequired[str]
     visit_date: NotRequired[str]
     visit_time: NotRequired[str]
+    wing: NotRequired[str]
+    flat_no: NotRequired[str]
+    last_message_at: NotRequired[datetime]

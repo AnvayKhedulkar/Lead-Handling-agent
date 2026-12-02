@@ -24,9 +24,10 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture
-def settings(tmp_path):
+def settings(tmp_path, fictional_inventory_dir):
     return Settings(
-        _env_file=None, data_dir=tmp_path, dry_run=True, owner_name="Mira",
+        _env_file=None, data_dir=tmp_path, inventory_dir=fictional_inventory_dir,
+        dry_run=True, owner_name="Mira",
         webhook_token="test-webhook", admin_token="test-admin", debounce_seconds=0.01,
         alert_channels="email, whatsapp", owner_numbers="15550100199",
         owner_alert_template_id="owner-template", alert_email_to="owner@example.test",
@@ -51,7 +52,7 @@ async def test_visit_requires_readback_and_yes_then_pauses(settings, monkeypatch
         AIMessage(content=f"Would you like to visit {project}?"),
         call_tool("update_lead", {"visit_listing_id": "sample-01", "visit_date": "Saturday"}),
         AIMessage(content="What time window works for you?"),
-        call_tool("update_lead", {"visit_time": "2 to 4 pm"}),
+        call_tool("update_lead", {"visit_time": "2 to 4 pm", "wing": "A", "flat_no": "102"}),
         AIMessage(content=readback),
         AIMessage(content="Please say yes if you'd like me to request those details."),
         call_tool("handoff_to_owner", {"reason": "site_visit", "summary": summary}),
@@ -82,12 +83,15 @@ async def test_visit_requires_readback_and_yes_then_pauses(settings, monkeypatch
         assert email["to"] == "owner@example.test"
         assert email["email"]["subject"] == f"Site visit request: Lead ({PHONE})"
         assert f"summary: {summary}" in email["email"]["body"]
+        assert "wing: A" in email["email"]["body"] and "flat_no: 102" in email["email"]["body"]
         assert whatsapp["to"] == "15550100199"
         assert whatsapp["template"] == {"id": "owner-template", "params": [
-            "Site visit request", "Lead", PHONE, project, "Saturday / 2 to 4 pm", summary[:500],
+            "Site visit request", "Lead", PHONE, f"{project} / wing A, flat 102",
+            "Saturday / 2 to 4 pm", summary[:500],
         ]}
         lead = (await http.get(f"/admin/leads/{PHONE}", headers=ADMIN)).json()
         assert lead["visit_listing_id"] == "sample-01"
+        assert (lead["wing"], lead["flat_no"]) == ("A", "102")
         assert lead["visit_date"] == "Saturday" and lead["visit_time"] == "2 to 4 pm"
         assert lead["handoff_reason"] == "site_visit" and lead["alerted_at"]
         assert lead["alert_status"] == "sent"
@@ -287,6 +291,7 @@ async def test_initialize_migrates_existing_leads(tmp_path):
         await initialize(db)
         lead = await get_lead(db, PHONE)
         assert [lead[field] for field in OWNER_HANDOFF_COLUMNS] == [None] * 5
+        assert lead["wing"] is None and lead["flat_no"] is None
         assert lead["alert_status"] is None
         assert (lead["name"], lead["summary"], lead["created_at"]) == ("Sam", "Previous notes", "old")
 

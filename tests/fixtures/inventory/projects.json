@@ -3,150 +3,95 @@
     "id": "sample-01",
     "project_name": "Fictional Fern Court",
     "builder": "Fictional Fern Homes",
+    "wings": [
+      "A"
+    ],
     "locality": "North Garden",
     "city": "Sample City",
     "status": "ready",
     "possession": "Ready to move",
     "rera_id": "FICTIONAL-RERA-1",
-    "units": [
-      {
-        "bhk": 1,
-        "carpet_sqft": 485,
-        "price_min_lakh": 44,
-        "price_max_lakh": 49
-      },
-      {
-        "bhk": 2,
-        "carpet_sqft": 730,
-        "price_min_lakh": 63,
-        "price_max_lakh": 72
-      }
-    ],
     "amenities": [
       "Courtyard",
       "Walking path"
     ],
     "highlights": "Compact homes around a landscaped courtyard.",
-    "brochure_url": "https://example.invalid/sample-01"
+    "brochure_file": null
   },
   {
     "id": "sample-02",
     "project_name": "Fictional Banyan Rise",
     "builder": "Fictional Banyan Builders",
+    "wings": [
+      "B"
+    ],
     "locality": "River Quarter",
     "city": "Sample City",
     "status": "under_construction",
     "possession": "December 2028",
     "rera_id": "FICTIONAL-RERA-2",
-    "units": [
-      {
-        "bhk": 2,
-        "carpet_sqft": 760,
-        "price_min_lakh": 76,
-        "price_max_lakh": 85
-      },
-      {
-        "bhk": 3,
-        "carpet_sqft": 1040,
-        "price_min_lakh": 108,
-        "price_max_lakh": 122
-      }
-    ],
     "amenities": [
       "Gym",
       "Children's play area"
     ],
     "highlights": "Apartments near the fictional River Quarter promenade.",
-    "brochure_url": "https://example.invalid/sample-02"
+    "brochure_file": null
   },
   {
     "id": "sample-03",
     "project_name": "Fictional Lotus Yard",
     "builder": "Fictional Lotus Spaces",
+    "wings": [
+      "C"
+    ],
     "locality": "West Meadow",
     "city": "Sample City",
     "status": "ready",
     "possession": "Ready to move",
     "rera_id": "FICTIONAL-RERA-3",
-    "units": [
-      {
-        "bhk": 2,
-        "carpet_sqft": 695,
-        "price_min_lakh": 58,
-        "price_max_lakh": 66
-      },
-      {
-        "bhk": 3,
-        "carpet_sqft": 950,
-        "price_min_lakh": 80,
-        "price_max_lakh": 92
-      }
-    ],
     "amenities": [
       "Community hall",
       "Play garden"
     ],
     "highlights": "Family apartments near the fictional West Meadow park.",
-    "brochure_url": "https://example.invalid/sample-03"
+    "brochure_file": null
   },
   {
     "id": "sample-04",
     "project_name": "Fictional Pebble Terraces",
     "builder": "Fictional Pebble Estates",
+    "wings": [
+      "D"
+    ],
     "locality": "Hillview",
     "city": "Sample City",
     "status": "under_construction",
     "possession": "June 2029",
     "rera_id": "FICTIONAL-RERA-4",
-    "units": [
-      {
-        "bhk": 1,
-        "carpet_sqft": 530,
-        "price_min_lakh": 52,
-        "price_max_lakh": 59
-      },
-      {
-        "bhk": 2,
-        "carpet_sqft": 810,
-        "price_min_lakh": 79,
-        "price_max_lakh": 88
-      }
-    ],
     "amenities": [
       "Terrace garden",
       "Bike parking"
     ],
     "highlights": "Apartments with shared terrace gardens.",
-    "brochure_url": "https://example.invalid/sample-04"
+    "brochure_file": null
   },
   {
     "id": "sample-05",
     "project_name": "Fictional Acacia Grove",
     "builder": "Fictional Acacia Properties",
+    "wings": [
+      "E"
+    ],
     "locality": "South Commons",
     "city": "Sample City",
     "status": "ready",
     "possession": "Ready to move",
     "rera_id": "FICTIONAL-RERA-5",
-    "units": [
-      {
-        "bhk": 3,
-        "carpet_sqft": 1120,
-        "price_min_lakh": 105,
-        "price_max_lakh": 118
-      },
-      {
-        "bhk": 4,
-        "carpet_sqft": 1490,
-        "price_min_lakh": 145,
-        "price_max_lakh": 162
-      }
-    ],
     "amenities": [
       "Swimming pool",
       "Clubhouse"
     ],
     "highlights": "Larger homes beside the fictional South Commons green.",
-    "brochure_url": "https://example.invalid/sample-05"
+    "brochure_file": null
   }
 ]

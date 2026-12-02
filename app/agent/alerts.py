@@ -13,6 +13,7 @@ import aiosmtplib
 
 from app.agent.state import HandoffReason
 from app.gupshup.outbound import GupshupClient
+from app.inventory.models import Inventory
 from app.store import db as store
 
 logger = logging.getLogger(__name__)
@@ -21,11 +22,11 @@ RETRY_DELAYS = (60, 5 * 60, 15 * 60)
 
 
 class OwnerAlerts:
-    def __init__(self, db: aiosqlite.Connection, outbound: GupshupClient, listings: list[dict]) -> None:
+    def __init__(self, db: aiosqlite.Connection, outbound: GupshupClient, inventory: Inventory) -> None:
         self.db = db
         self.outbound = outbound
         self.settings = outbound.settings
-        self.projects = {listing["id"]: listing["project_name"] for listing in listings}
+        self.projects = {project.id: project.project_name for project in inventory.projects}
         self.wakeup = asyncio.Event()
 
     async def deliver_due(self, phone: str) -> None:
@@ -104,7 +105,13 @@ async def notify_owner(
         if reason == "site_visit":
             preferred = f"{lead['visit_date']} / {lead['visit_time']}"
         summary = " ".join(lead["summary"].split())[:500] or "-"
-        params = [label, name, phone, project or "-", preferred, summary]
+        flat = []
+        if lead.get("wing"):
+            flat.append(f"wing {lead['wing']}")
+        if lead.get("flat_no"):
+            flat.append(f"flat {lead['flat_no']}")
+        project_detail = " / ".join(filter(None, [project, ", ".join(flat)])) or "-"
+        params = [label, name, phone, project_detail, preferred, summary]
         numbers = [item.strip() for item in config.owner_numbers.split(",") if item.strip()]
         if not numbers or (not config.dry_run and not config.owner_alert_template_id):
             logger.warning("Owner WhatsApp alert requires recipient numbers and a template ID")

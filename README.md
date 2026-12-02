@@ -2,11 +2,10 @@
 
 ## Status
 
-M4 qualifies leads from the fictional `data/listings.json` catalog and routes
-agreed site visit requests and requested callbacks to the owner. The owner can
-receive alerts by email, WhatsApp, or both. The bot acknowledges each request and
-pauses automated replies until the handoff expires or is released. Existing lead
-databases gain the owner handoff fields on startup.
+M5 uses the Sunrise Apartment price sheet to search real flats, quote all-in
+prices, and show a flat's full breakdown. It can send a configured brochure
+once per project and customer in 24 hours. Site-visit and callback alerts can
+include the wing and flat number. Existing lead databases migrate on startup.
 
 ## Run locally
 
@@ -24,7 +23,7 @@ uv run uvicorn app.main:app --port 8000
 In another terminal:
 
 ```powershell
-uv run python scripts/simulate.py --phone 15550100100 --name "Sample Lead" "Hello" "I am looking for a 2 BHK in North Garden" "My budget is 75 lakh"
+uv run python scripts/simulate.py --phone 15550100100 --name "Sample Lead" "Hello" "I am looking for a 2 BHK in Sunrise Apartment" "My budget is 36 lakh"
 uv run pytest -q
 ```
 
@@ -73,7 +72,15 @@ means no delivery status has been recorded. The app logs an error after the last
 
 Run `uv run uvicorn app.main:app --host 0.0.0.0 --port 8000` with one worker and one
 app instance so the in-memory debounce and per-phone locks work. Serve the callback
-over public HTTPS. Mount persistent storage at `data/` for the lead and checkpoint
-databases. If that volume hides the bundled catalog, copy `data/listings.json` into
-it at deployment, or point `DATA_DIR` to a separate persistent mount and keep the
-catalog in the app checkout. Set `DRY_RUN=false` when you are ready for live delivery.
+over public HTTPS. Mount persistent storage at `DATA_DIR` for the lead and
+checkpoint databases. Ensure that directory contains the bundled `projects.json`
+and `units.json`. The app checks flat keys and price totals on startup.
+Set `DRY_RUN=false` when you are ready for live delivery.
+
+## Add a brochure
+
+1. Copy the public PDF into `data/brochures/` (under `DATA_DIR` if configured).
+2. Set the project's `brochure_file` in `data/projects.json` to the PDF's filename.
+3. Set `PUBLIC_BASE_URL` in `.env` to the public HTTPS URL of the app or tunnel.
+4. Restart the app and open `/files/brochures/<filename>` on that host. With
+   `DRY_RUN=true`, ask for the brochure and check the `document` outbox entry.

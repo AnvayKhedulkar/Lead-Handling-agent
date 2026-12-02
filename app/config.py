@@ -3,6 +3,7 @@ Keep credentials out of settings representations and application logs.
 """
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -37,8 +38,15 @@ class Settings(BaseSettings):
     smtp_password: SecretStr = SecretStr("")
     alert_email_to: str = ""
     data_dir: Path = Path("data")
+    inventory_dir: Path | None = None
+    inventory_source: Literal["json"] = "json"
+    public_base_url: str = ""
     log_level: str = "INFO"
 
     @property
     def outbox_path(self) -> Path:
         return self.data_dir / "dry_run_outbox.jsonl"
+
+    @property
+    def brochures_dir(self) -> Path:
+        return self.data_dir / "brochures"

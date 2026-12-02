@@ -24,9 +24,10 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture
-def settings(tmp_path):
+def settings(tmp_path, fictional_inventory_dir):
     return Settings(
         _env_file=None, webhook_token=TOKEN, dry_run=True, data_dir=tmp_path,
+        inventory_dir=fictional_inventory_dir,
         debounce_seconds=0.03, max_debounce_seconds=0.1,
     )
 

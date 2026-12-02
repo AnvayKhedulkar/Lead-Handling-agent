@@ -3,6 +3,7 @@ Pass supported input to the agent and deliver its reply or a short apology.
 """
 
 import logging
+from datetime import datetime
 
 import aiosqlite
 from langchain_core.messages import HumanMessage
@@ -72,7 +73,8 @@ class MessageHandler:
                     return
                 first_contact = await store.create_lead(self.db, phone, messages[0].sender.name)
                 text, unsupported = await self._merge_messages(messages)
-                reply = await self._agent_reply(phone, text) if text else TEXT_ONLY
+                latest = max(message.message_at for message in messages)
+                reply = await self._agent_reply(phone, text, latest) if text else TEXT_ONLY
                 if text and unsupported:
                     reply = f"{TEXT_ONLY}\n{reply}"
             await self._send(phone, reply, first_contact)
@@ -102,7 +104,7 @@ class MessageHandler:
             reply = f"{PRIVACY_NOTICE}\n{reply}"
         await self.outbound.send_text(phone, to_whatsapp(reply))
 
-    async def _agent_reply(self, phone: str, text: str) -> str:
+    async def _agent_reply(self, phone: str, text: str, last_message_at: datetime) -> str:
         lead = await store.get_lead(self.db, phone)
         result = await self.graph.ainvoke(
             {
@@ -111,6 +113,7 @@ class MessageHandler:
                 "customer_name": lead["name"],
                 "intent": lead["intent"] or "Unknown",
                 "handed_off": False,
+                "last_message_at": last_message_at,
             },
             config={"configurable": {"thread_id": phone}},
         )

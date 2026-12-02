@@ -1,4 +1,4 @@
-"""Send WhatsApp text and templates through the Gupshup HTTP API.
+"""Send WhatsApp text, templates and documents through the Gupshup HTTP API.
 In dry run, record the messages in a local JSONL outbox.
 """
 
@@ -14,6 +14,11 @@ from app.config import Settings
 
 logger = logging.getLogger(__name__)
 MAX_TEXT_LENGTH = 4000
+BROCHURE_URL_PATH = "/files/brochures"
+
+
+def is_brochure_filename(name: str) -> bool:
+    return name.lower().endswith(".pdf") and not any(char in name for char in "/\\:\x00")
 
 
 def _append_line(path: Path, line: str) -> None:
@@ -49,6 +54,22 @@ class GupshupClient:
                 self.settings.gupshup_template_api_url,
                 phone,
                 template=json.dumps(template, ensure_ascii=False),
+            )
+
+    async def send_document(
+        self, phone: str, url: str, filename: str, caption: str | None = None,
+    ) -> None:
+        # Keep the provider's file format in one place for verification in the Gupshup sandbox.
+        document = {"type": "file", "url": url, "filename": filename}
+        if caption is not None:
+            document["caption"] = caption
+        if self.settings.dry_run:
+            await self.record_dry_run(phone, document=document)
+        else:
+            await self._post(
+                self.settings.gupshup_api_url,
+                phone,
+                message=json.dumps(document, ensure_ascii=False),
             )
 
     async def record_dry_run(self, recipient: str, **message: object) -> None:

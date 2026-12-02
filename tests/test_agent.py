@@ -2,9 +2,6 @@
 Verify that tool results and lead details survive a new graph and connection.
 """
 
-import json
-from pathlib import Path
-
 import aiosqlite
 import httpx
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
@@ -17,6 +14,7 @@ from app.agent.alerts import OwnerAlerts
 from app.agent.graph import build_graph
 from app.config import Settings
 from app.gupshup.outbound import GupshupClient
+from app.inventory.source import JsonSource
 from app.store.db import get_lead, initialize
 
 
@@ -36,11 +34,11 @@ def call_tool(name, args):
 
 
 @pytest.mark.asyncio
-async def test_agent_tools_and_restart(tmp_path):
-    settings = Settings(_env_file=None, business_name="Sample Realty")
-    listings = json.loads(Path("data/listings.json").read_text(encoding="utf-8"))
+async def test_agent_tools_and_restart(tmp_path, fictional_inventory_dir):
+    settings = Settings(_env_file=None, business_name="Sample Realty", inventory_dir=fictional_inventory_dir)
+    inventory = await JsonSource(settings.inventory_dir).load()
     model = ScriptedModel(messages=iter([
-        call_tool("search_listings", {"location": "NORTH GARDEN", "bhk": 2, "max_budget_lakh": 65}),
+        call_tool("search_listings", {"query": "NORTH GARDEN", "bhk": 2, "max_budget_lakh": 65}),
         call_tool("update_lead", {"intent": "Probable", "budget": "65 lakh", "name": "Sam",
                                   "preferred_location": "North Garden", "timeline": "4 months"}),
         AIMessage(content="Fictional Fern Court has a 2 BHK from 63 lakh. When would you like to move?"),
@@ -54,8 +52,8 @@ async def test_agent_tools_and_restart(tmp_path):
         httpx.AsyncClient() as http,
     ):
         await initialize(db)
-        alerts = OwnerAlerts(db, GupshupClient(settings, http), listings)
-        graph = build_graph(settings, db, saver, listings, alerts, model)
+        alerts = OwnerAlerts(db, GupshupClient(settings, http), inventory)
+        graph = build_graph(settings, db, saver, inventory, alerts, model)
         result = await graph.ainvoke(
             {"phone": "test-phone", "messages": [HumanMessage(content=query)],
              "intent": "Unknown", "customer_name": None, "handed_off": False},
@@ -65,10 +63,9 @@ async def test_agent_tools_and_restart(tmp_path):
         assert [message.tool_call_id for message in tools] == [
             "search_listings", "update_lead",
         ]
-        listing = json.loads(tools[0].text)
-        assert listing["project_name"] == "Fictional Fern Court"
-        unit, = listing["units"]
-        assert (unit["bhk"], unit["price_min_lakh"]) == (2, 63)
+        header, unit = tools[0].text.splitlines()
+        assert header.startswith("Fictional Fern Court")
+        assert "2BHK" in unit and "→₹63.00 lakh" in unit
         assert result["customer_name"] == "Sam"
         assert result["intent"] == "Probable"
         assert result["budget"] == "65 lakh"
@@ -88,8 +85,8 @@ async def test_agent_tools_and_restart(tmp_path):
         httpx.AsyncClient() as http,
     ):
         await initialize(db)
-        alerts = OwnerAlerts(db, GupshupClient(settings, http), listings)
-        graph = build_graph(settings, db, saver, listings, alerts, restarted_model)
+        alerts = OwnerAlerts(db, GupshupClient(settings, http), inventory)
+        graph = build_graph(settings, db, saver, inventory, alerts, restarted_model)
         result = await graph.ainvoke(
             {"messages": [HumanMessage(content="For my own use. What was my budget?")]}, config
         )

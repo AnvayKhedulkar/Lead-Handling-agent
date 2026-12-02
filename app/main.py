@@ -6,12 +6,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 import asyncio
 import hmac
-import json
 import logging
-from pathlib import Path
 
 import aiosqlite
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.staticfiles import StaticFiles
 import httpx
 from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -21,7 +20,8 @@ from app.agent.alerts import OwnerAlerts
 from app.agent.graph import build_graph
 from app.config import Settings
 from app.gupshup.inbound import parse_inbound
-from app.gupshup.outbound import GupshupClient
+from app.gupshup.outbound import BROCHURE_URL_PATH, GupshupClient, is_brochure_filename
+from app.inventory.source import InventorySource, JsonSource
 from app.pipeline.debounce import Debouncer
 from app.pipeline.handler import MessageHandler
 from app.store.db import claim_message, initialize
@@ -38,28 +38,35 @@ class RedactQueryString(logging.Filter):
         return True
 
 
+class BrochureFiles(StaticFiles):
+    async def get_response(self, path: str, scope):
+        if not is_brochure_filename(path):
+            raise HTTPException(status_code=404)
+        return await super().get_response(path, scope)
+
+
 def create_app(settings: Settings | None = None, *, model: BaseChatModel | None = None) -> FastAPI:
+    config = settings if settings is not None else Settings()
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        config = settings if settings is not None else Settings()
         logging.basicConfig(level=config.log_level.upper())
         access_logger = logging.getLogger("uvicorn.access")
         redact_query = RedactQueryString()
         access_logger.addFilter(redact_query)
         try:
-            config.data_dir.mkdir(parents=True, exist_ok=True)
+            source: InventorySource = JsonSource(config.inventory_dir or config.data_dir)
+            inventory = await source.load()
+            await asyncio.to_thread(config.brochures_dir.mkdir, parents=True, exist_ok=True)
             async with (
                 aiosqlite.connect(config.data_dir / "app.sqlite", isolation_level=None) as db,
                 AsyncSqliteSaver.from_conn_string(str(config.data_dir / "checkpoints.sqlite")) as saver,
                 httpx.AsyncClient(timeout=10.0) as http,
             ):
                 await initialize(db)
-                # The catalog is versioned in the repo. DATA_DIR controls runtime storage.
-                catalog = Path("data/listings.json")
-                listings = json.loads(await asyncio.to_thread(catalog.read_text, encoding="utf-8"))
                 outbound = GupshupClient(config, http)
-                alerts = OwnerAlerts(db, outbound, listings)
-                graph = build_graph(config, db, saver, listings, alerts, model)
+                alerts = OwnerAlerts(db, outbound, inventory)
+                graph = build_graph(config, db, saver, inventory, alerts, model)
                 app.state.settings = config
                 app.state.db = db
                 handler = MessageHandler(config, db, outbound, graph)
@@ -82,6 +89,7 @@ def create_app(settings: Settings | None = None, *, model: BaseChatModel | None 
 
     app = FastAPI(lifespan=lifespan)
     app.include_router(admin_router)
+    app.mount(BROCHURE_URL_PATH, BrochureFiles(directory=config.brochures_dir, check_dir=False))
 
     def verify_token(request: Request) -> None:
         expected = request.app.state.settings.webhook_token.get_secret_value()
