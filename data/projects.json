@@ -9,14 +9,34 @@
       "C",
       "D"
     ],
-    "locality": null,
-    "city": null,
+    "locality": "Sinnar Phata, Samangaon Road",
+    "city": "Nashik",
     "status": null,
     "possession": null,
     "rera_id": null,
-    "amenities": [],
-    "highlights": null,
-    "brochure_file": null,
+    "amenities": [
+      "50+ amenities",
+      "Gymnasium and open green gym",
+      "Yoga and Zumba pavilions",
+      "Jogging track",
+      "Basket ball ring",
+      "Mini golf",
+      "Indoor games (carrom, chess, foosball, table tennis)",
+      "Kids play area and sand pit",
+      "Landscape and feature walls",
+      "Society office",
+      "Club sitting and senior citizen sitting areas",
+      "Mandir and social gathering hall",
+      "Barbecue and sunset sitting",
+      "Organic waste composter and rainwater harvesting",
+      "Solar lighting in common areas",
+      "24x7 security cabin, CCTV and intercom",
+      "Electric car charging point",
+      "Lift backup",
+      "Smart home data cabling"
+    ],
+    "highlights": "Location: Sinnar Phata, Samangaon Road, Nashik 422101. Within about 5 minutes of Government Polytechnic College, schools, hospitals, Big Bazaar, bank ATM and the Pune-Nashik highway. Specifications: vitrified flooring, aluminium sliding windows, Godrej lock entrance door, black granite kitchen platform with two steel sinks, designer bathrooms with Jaquar sanitaryware. Built by Manik Constructions. Brochure is in Marathi.",
+    "brochure_file": "sunrise-brochure.pdf",
     "contact_numbers": [
       "+919850553133",
       "+919011437798",
@@ -36,13 +56,14 @@
       "availability": "unknown"
     },
     "unconfirmed": [
-      "project_name_spelling",
       "reg_stamp_duty",
       "area_type",
       "one_time_charges",
       "availability",
       "floor_numbering",
-      "meaning_of_T"
+      "meaning_of_T",
+      "possession",
+      "rera_id"
     ]
   }
 ]
