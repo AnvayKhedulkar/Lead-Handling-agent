@@ -69,11 +69,12 @@ def build_tools(db: aiosqlite.Connection, inventory: Inventory, alerts: OwnerAle
         """Find unit types by BHK, all-in budget in lakh, wing, or project and location keywords.
 
         Prices are base → all-in in lakh. Flat-number ranges ending in /100 advance by 100.
+        Full range covers every unit in the project. Use project_id only in other tool calls.
         """
         matches = find_units(inventory, bhk, max_budget_lakh, wing, query)
         if matches:
-            return summarize_types(inventory, matches)
-        cheapest = summarize_types(inventory, inventory.units, limit=1)
+            return summarize_types(inventory, matches, max_budget_lakh=max_budget_lakh)
+        cheapest = summarize_types(inventory, inventory.units, limit=1, max_budget_lakh=max_budget_lakh)
         if cheapest:
             return f"No matching listings. Cheapest type in the price sheet:\n{cheapest}"
         return "No matching listings. The price sheet has no flats."

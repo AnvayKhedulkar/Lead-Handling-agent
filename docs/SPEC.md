@@ -114,7 +114,7 @@ Privacy notice (first reply only, one line): we store your chat and requirements
 - Tools update state by returning `Command(update=...)` (with `InjectedToolCallId`), and also upsert the `leads` table.
 
 Tools:
-- `search_listings(bhk?, max_budget_lakh?, wing?, query?)` (M5): searches the inventory (4.9) and returns compact text (about 250 tokens at most): a one-line project header (name, builder, locality/possession or "not available"), then up to 6 unit types, cheapest first, grouped by `type_id`: wing, BHK, area, number of flats, flat-number ranges, base price, all-in total in lakh (e.g. "₹34.11 lakh"), and status counts. `max_budget_lakh` compares with the all-in `total`. If nothing matches, return the cheapest type and its total so the bot can explain. The only source of project facts.
+- `search_listings(bhk?, max_budget_lakh?, wing?, query?)` (M5): returns the project name, builder, locality and possession (or "not available"), a tool-only project ID, and a Full range line with overall and per-BHK all-in prices across all units in that project. If `max_budget_lakh` exceeds the highest total, flag that the budget is above every price in the project. List up to six matching types grouped by `type_id`, cheapest first, with wing, BHK, area, flat count and ranges, base and all-in prices, and status counts. If nothing matches, show the cheapest type and its total. The only source of project facts.
 - `get_unit(wing, flat_no)` (M5): one flat's full price breakup (base price, GST, light and water, legal, maintenance, total, area, flat number, status). The registration and stamp duty line must read "price sheet shows ₹0; {OWNER_NAME} will confirm". If status is `unknown`, add "availability is confirmed by {OWNER_NAME}". Unknown flat → "not in the price sheet".
 - `send_brochure(project_id)` (M5): looks up `brochure_file` in `projects.json`, sends it with `send_document` (filename "<project_name> brochure.pdf", short caption) and records it in `sent_documents`. Returns a short status string. If `brochure_file` is null or the file is missing → "brochure not available" (send nothing). If already sent to this phone for this project within 24 hours → "already sent" (send nothing). If the send fails → error string so the bot offers the details in chat instead.
 - `update_lead(intent?, budget?, preferred_location?, property_type?, listing_id?, timeline?, purpose?, name?, visit_listing_id?, visit_date?, visit_time?, wing?, flat_no?)`: saves what the customer revealed.
@@ -135,6 +135,7 @@ Actions (no sales team; only the owner):
 - Never tell the customer a visit is "confirmed"; say it is requested and `{OWNER_NAME}` will confirm.
 
 System prompt rules:
+- Speak warmly as part of Manik Construction using “we”, “our” and “us”. Use “I” only for personal actions and refer to Sunrise Apartment by name without exposing its ID. For budgets far above inventory prices, say we have nothing near that figure and pitch our verified Full range without calling it a fit at that price. Below the cheapest match, offer the lowest verified all-in price without understating the gap. Describe amenities and highlights only when tools verify them, and end short sales replies with one question that builds interest or moves toward a site visit.
 - Assistant for `{BUSINESS_NAME}`; only discuss its projects and buying with it (no general chit-chat, per WhatsApp policy).
 - Never invent projects, prices, availability or RERA details; use `search_listings`. If unsure, offer a site visit or a call with `{OWNER_NAME}`.
 - Ask one question at a time; collect requirements naturally; call `update_lead` whenever something new is learned.
@@ -143,7 +144,7 @@ System prompt rules:
 - No legal, loan or discount promises; refer those to `{OWNER_NAME}`.
 
 Pricing, availability and brochure rules (M5; put in the prompt):
-- Quote only numbers returned by the tools. Give the all-in total in lakh and say it is "as per the price sheet"; give the breakup only on request.
+- Quote only numbers returned by the tools. Give the all-in total in lakh and say it is "as per our price sheet"; give the breakup only on request.
 - Never say registration or stamp duty is free or included; say `{OWNER_NAME}` will confirm it.
 - Say a flat is available only when its status is `available`. When status is `unknown`, say `{OWNER_NAME}` confirms availability; never say "sold out" either. Never offer `booked` or `hold` flats.
 - No discounts, negotiation, tax-rate or loan claims. Say the area is "as per the price sheet" (never "carpet" or "built-up"). Refer to "flat 302 in B wing", never to "the Nth floor".

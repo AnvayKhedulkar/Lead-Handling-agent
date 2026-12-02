@@ -12,6 +12,7 @@ import pytest
 
 from app.agent.alerts import OwnerAlerts
 from app.agent.graph import build_graph
+from app.agent.prompts import qualification_prompt
 from app.config import Settings
 from app.gupshup.outbound import GupshupClient
 from app.inventory.source import JsonSource
@@ -31,6 +32,30 @@ class ScriptedModel(GenericFakeChatModel):
 
 def call_tool(name, args):
     return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": name}])
+
+
+def test_sales_prompt_handles_budget_gaps_and_stays_grounded():
+    prompt = " ".join(qualification_prompt("", "Mira").text.split())
+    assert "part of the Manik Construction sales team" in prompt
+    assert "warm, confident real estate salesperson" in prompt
+    assert 'Use "we", "our" and "us"' in prompt
+    assert 'Use "I" only for personal actions' in prompt
+    assert "as per our price sheet" in prompt
+    assert "Keep internal project IDs out of customer replies" in prompt
+    assert "budget is above every price in the project" in prompt
+    assert "never say that the budget fits" in prompt
+    assert "pitch our real all-in range for their BHK from the Full range line" in prompt
+    assert "budget is below the cheapest matching flat" in prompt
+    assert "We don't have anything at that price yet, but if you can stretch a little, we have" in prompt
+    assert "cheapest real option we can show and its all-in total" in prompt
+    assert "stretch a little only if the gap is small" in prompt
+    assert "If the gap is large, state the actual price warmly" in prompt
+    assert "available only when its status is available" in prompt
+    assert "flats we can show you" in prompt
+    assert "Mention amenities or highlights only if the tool output contains them" in prompt
+    assert "Do not make discount, negotiation" in prompt
+    assert "End with one question" in prompt
+    assert "moves them toward a site visit" in prompt
 
 
 @pytest.mark.asyncio
@@ -63,8 +88,10 @@ async def test_agent_tools_and_restart(tmp_path, fictional_inventory_dir):
         assert [message.tool_call_id for message in tools] == [
             "search_listings", "update_lead",
         ]
-        header, unit = tools[0].text.splitlines()
+        header, full_range, budget_note, unit = tools[0].text.splitlines()
         assert header.startswith("Fictional Fern Court")
+        assert "Full range: 1BHK ₹44.00 lakh, 2BHK ₹63.00 lakh" in full_range
+        assert budget_note == "Budget is above every price here; do not say it fits."
         assert "2BHK" in unit and "→₹63.00 lakh" in unit
         assert result["customer_name"] == "Sam"
         assert result["intent"] == "Probable"

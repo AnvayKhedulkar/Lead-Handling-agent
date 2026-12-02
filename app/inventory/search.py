@@ -71,19 +71,39 @@ def _price_range(prices: list[int]) -> str:
     return format_lakh(lowest) if lowest == highest else f"{format_lakh(lowest)}–{format_lakh(highest)}"
 
 
-def summarize_types(inventory: Inventory, units: list[Unit], limit: int = 6) -> str:
+def _full_range(prices: list[int]) -> str:
+    lowest, highest = min(prices), max(prices)
+    start = format_lakh(lowest)
+    return start if lowest == highest else f"{start}-{format_lakh(highest).removeprefix('₹')}"
+
+
+def summarize_types(
+    inventory: Inventory, units: list[Unit], limit: int = 6, max_budget_lakh: float | None = None,
+) -> str:
     grouped: dict[tuple[str, str], list[Unit]] = {}
     for unit in sorted(units, key=lambda row: row.total):
         grouped.setdefault((unit.project_id, unit.type_id), []).append(unit)
+    # The range and budget warning use the full project, even if only one type matches.
+    project_prices: dict[str, dict[int, list[int]]] = {}
+    for unit in inventory.units:
+        project_prices.setdefault(unit.project_id, {}).setdefault(unit.bhk, []).append(unit.total)
+    budget = Decimal(str(max_budget_lakh)) * 100_000 if max_budget_lakh is not None else None
     projects = {project.id: project for project in inventory.projects}
     lines = []
     for project_id, types in groupby(list(grouped.values())[:limit], lambda rows: rows[0].project_id):
         project = projects[project_id]
         lines.append(
-            f"{project.project_name} (ID {project.id}) | {project.builder or 'not available'} | "
+            f"{project.project_name} | {project.builder or 'not available'} | "
             f"locality: {project.locality or 'not available'} | possession: "
-            f"{project.possession or 'not available'}"
+            f"{project.possession or 'not available'} | Tool project_id: {project.id}"
         )
+        by_bhk = project_prices[project_id]
+        prices = [price for totals in by_bhk.values() for price in totals]
+        ranges = ", ".join(f"{bhk}BHK {_full_range(totals)} lakh"
+                           for bhk, totals in sorted(by_bhk.items()))
+        lines.append(f"Full range: {ranges} | Overall {_full_range(prices)} lakh")
+        if budget is not None and budget > max(prices):
+            lines.append("Budget is above every price here; do not say it fits.")
         for rows in types:
             unit = rows[0]
             statuses = ", ".join(f"{count} {status}" for status, count in
