@@ -1,0 +1,48 @@
+[
+  {
+    "id": "sunrise",
+    "project_name": "Sunrise Apartment",
+    "builder": "Manik Construction",
+    "wings": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "locality": null,
+    "city": null,
+    "status": null,
+    "possession": null,
+    "rera_id": null,
+    "amenities": [],
+    "highlights": null,
+    "brochure_file": null,
+    "contact_numbers": [
+      "+919850553133",
+      "+919011437798",
+      "+917066255255"
+    ],
+    "price_sheet": {
+      "source": "Flats list NEW.pdf",
+      "total_includes": [
+        "base_price",
+        "gst",
+        "light_water",
+        "legal",
+        "maintenance"
+      ],
+      "reg_stamp_duty": "shown as 0 on the sheet; meaning unconfirmed",
+      "area_type": "unconfirmed",
+      "availability": "unknown"
+    },
+    "unconfirmed": [
+      "project_name_spelling",
+      "reg_stamp_duty",
+      "area_type",
+      "one_time_charges",
+      "availability",
+      "floor_numbering",
+      "meaning_of_T"
+    ]
+  }
+]
