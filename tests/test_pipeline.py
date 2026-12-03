@@ -13,8 +13,8 @@ import pytest_asyncio
 from openai import RateLimitError
 
 from app.config import Settings
-from app.gupshup.inbound import parse_inbound
-from app.gupshup.outbound import GupshupClient
+from app.whatsapp.inbound import parse_inbound
+from app.whatsapp.outbound import WhatsAppClient
 from app.main import create_app
 from app.pipeline.debounce import Debouncer
 from app.pipeline.handler import COMMAND_REPLIES, ERROR_REPLY, PRIVACY_NOTICE
@@ -25,20 +25,22 @@ ADMIN = {"X-Admin-Token": "test-admin"}
 pytestmark = pytest.mark.asyncio
 
 
-def inbound(message_id, text, kind="text"):
-    return {
-        "type": "message",
-        "payload": {
-            "id": message_id, "type": kind, "sender": {"phone": PHONE, "name": "Lead"},
-            "payload": {"text": text} if kind == "text" else {},
-        },
-    }
+def inbound(message_id, text, kind="text", *, phone=PHONE, timestamp=None):
+    message = {"id": message_id, "type": kind, "from": phone}
+    if kind == "text":
+        message["text"] = {"body": text}
+    if timestamp is not None:
+        message["timestamp"] = str(int(timestamp.timestamp()))
+    return {"entry": [{"changes": [{"value": {
+        "messages": [message],
+        "contacts": [{"wa_id": phone, "profile": {"name": "Lead"}}],
+    }}]}]}
 
 
 @pytest_asyncio.fixture
 async def pipeline(tmp_path, fictional_inventory_dir):
     settings = Settings(
-        _env_file=None, webhook_token="test-webhook", admin_token="test-admin",
+        _env_file=None, admin_token="test-admin",
         dry_run=True, data_dir=tmp_path, inventory_dir=fictional_inventory_dir,
         debounce_seconds=0.15, max_debounce_seconds=0.3,
         max_replies_per_hour=2,
@@ -52,9 +54,7 @@ async def pipeline(tmp_path, fictional_inventory_dir):
 
 
 async def post(http, message_id, text, kind="text"):
-    response = await http.post(
-        "/webhook/gupshup", params={"token": "test-webhook"}, json=inbound(message_id, text, kind)
-    )
+    response = await http.post("/webhook", json=inbound(message_id, text, kind))
     assert response.status_code == 200
 
 
@@ -119,9 +119,8 @@ async def test_commands_delete_only_matching_checkpoint_thread(pipeline):
     assert len(await pending_replies(app, settings)) == 2
     await post(http, "start", "start")
     assert (await pending_replies(app, settings))[-1] == COMMAND_REPLIES["START"]
-    other = inbound("other-contact", "Hello")
-    other["payload"]["sender"]["phone"] = "15550100101"
-    await http.post("/webhook/gupshup", params={"token": "test-webhook"}, json=other)
+    other = inbound("other-contact", "Hello", phone="15550100101")
+    await http.post("/webhook", json=other)
     await pending_replies(app, settings)
     await http.post(f"/admin/handoff/{PHONE}/start", headers=ADMIN)
     async with aiosqlite.connect(settings.data_dir / "checkpoints.sqlite") as checkpoint_db:
@@ -139,7 +138,7 @@ async def test_commands_delete_only_matching_checkpoint_thread(pipeline):
 
 async def test_delivery_failure_sends_one_fallback(pipeline, monkeypatch):
     app, http, settings = pipeline
-    send_text = GupshupClient.send_text
+    send_text = WhatsAppClient.send_text
     attempts = 0
 
     async def fail_once(self, phone, text):
@@ -149,7 +148,7 @@ async def test_delivery_failure_sends_one_fallback(pipeline, monkeypatch):
             raise httpx.ConnectError("test failure")
         await send_text(self, phone, text)
 
-    monkeypatch.setattr(GupshupClient, "send_text", fail_once)
+    monkeypatch.setattr(WhatsAppClient, "send_text", fail_once)
     await post(http, "failure", "Hello")
     assert await pending_replies(app, settings) == [f"{PRIVACY_NOTICE}\n{ERROR_REPLY}"]
     assert attempts == 2
@@ -192,11 +191,11 @@ async def test_max_delay_and_arrivals_during_run():
             await release.wait()
 
     debouncer = Debouncer(handle, quiet_seconds=60, max_seconds=0.05)
-    debouncer.enqueue(parse_inbound(inbound("first", "Hello")))
+    debouncer.enqueue(parse_inbound(inbound("first", "Hello"))[0])
     async with asyncio.timeout(1):
         await entered.wait()
-    debouncer.enqueue(parse_inbound(inbound("next", "Buy")))
-    debouncer.enqueue(parse_inbound(inbound("last", "Apartment")))
+    debouncer.enqueue(parse_inbound(inbound("next", "Buy"))[0])
+    debouncer.enqueue(parse_inbound(inbound("last", "Apartment"))[0])
     await asyncio.sleep(0.06)
     assert batches == [["first"]]
     release.set()

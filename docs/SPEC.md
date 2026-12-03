@@ -114,7 +114,7 @@ Privacy notice (first reply only, one line): we store your chat and requirements
 - Tools update state by returning `Command(update=...)` (with `InjectedToolCallId`), and also upsert the `leads` table.
 
 Tools:
-- `search_listings(bhk?, max_budget_lakh?, wing?, query?)` (M5): returns the project name, builder, locality and possession (or "not available"), a tool-only project ID, and a Full range line with overall and per-BHK all-in prices across all units in that project. If `max_budget_lakh` exceeds the highest total, flag that the budget is above every price in the project. List up to six matching types grouped by `type_id`, cheapest first, with wing, BHK, area, flat count and ranges, base and all-in prices, and status counts. If nothing matches, show the cheapest type and its total. The only source of project facts.
+- `search_listings(bhk?, max_budget_lakh?, wing?, query?)` (M5): searches the inventory (4.9) and returns compact text (about 250 tokens at most): a one-line project header (name, builder, locality/possession or "not available"), then up to 6 unit types, cheapest first, grouped by `type_id`: wing, BHK, area, number of flats, flat-number ranges, base price, all-in total in lakh (e.g. "₹34.11 lakh"), and status counts. `max_budget_lakh` compares with the all-in `total`. If nothing matches, return the cheapest type and its total so the bot can explain. The only source of project facts.
 - `get_unit(wing, flat_no)` (M5): one flat's full price breakup (base price, GST, light and water, legal, maintenance, total, area, flat number, status). The registration and stamp duty line must read "price sheet shows ₹0; {OWNER_NAME} will confirm". If status is `unknown`, add "availability is confirmed by {OWNER_NAME}". Unknown flat → "not in the price sheet".
 - `send_brochure(project_id)` (M5): looks up `brochure_file` in `projects.json`, sends it with `send_document` (filename "<project_name> brochure.pdf", short caption) and records it in `sent_documents`. Returns a short status string. If `brochure_file` is null or the file is missing → "brochure not available" (send nothing). If already sent to this phone for this project within 24 hours → "already sent" (send nothing). If the send fails → error string so the bot offers the details in chat instead.
 - `update_lead(intent?, budget?, preferred_location?, property_type?, listing_id?, timeline?, purpose?, name?, visit_listing_id?, visit_date?, visit_time?, wing?, flat_no?)`: saves what the customer revealed.
@@ -135,7 +135,6 @@ Actions (no sales team; only the owner):
 - Never tell the customer a visit is "confirmed"; say it is requested and `{OWNER_NAME}` will confirm.
 
 System prompt rules:
-- Speak warmly as part of Manik Construction using “we”, “our” and “us”. Use “I” only for personal actions and refer to Sunrise Apartment by name without exposing its ID. For budgets far above inventory prices, say we have nothing near that figure and pitch our verified Full range without calling it a fit at that price. Below the cheapest match, offer the lowest verified all-in price without understating the gap. Describe amenities and highlights only when tools verify them, and end short sales replies with one question that builds interest or moves toward a site visit.
 - Assistant for `{BUSINESS_NAME}`; only discuss its projects and buying with it (no general chit-chat, per WhatsApp policy).
 - Never invent projects, prices, availability or RERA details; use `search_listings`. If unsure, offer a site visit or a call with `{OWNER_NAME}`.
 - Ask one question at a time; collect requirements naturally; call `update_lead` whenever something new is learned.
@@ -144,7 +143,7 @@ System prompt rules:
 - No legal, loan or discount promises; refer those to `{OWNER_NAME}`.
 
 Pricing, availability and brochure rules (M5; put in the prompt):
-- Quote only numbers returned by the tools. Give the all-in total in lakh and say it is "as per our price sheet"; give the breakup only on request.
+- Quote only numbers returned by the tools. Give the all-in total in lakh and say it is "as per the price sheet"; give the breakup only on request.
 - Never say registration or stamp duty is free or included; say `{OWNER_NAME}` will confirm it.
 - Say a flat is available only when its status is `available`. When status is `unknown`, say `{OWNER_NAME}` confirms availability; never say "sold out" either. Never offer `booked` or `hold` flats.
 - No discounts, negotiation, tax-rate or loan claims. Say the area is "as per the price sheet" (never "carpet" or "built-up"). Refer to "flat 302 in B wing", never to "the Nth floor".
@@ -214,6 +213,16 @@ README: how to add a brochure (copy the PDF to `data/brochures/`, set `brochure_
 - `send_brochure` without a file → graceful message, nothing sent; with a test PDF in a temp folder → one DRY_RUN `document` entry with the correct URL; a second call within 24 hours → "already sent" and nothing re-sent;
 - `/files/brochures/<file>` serves the PDF while `/files/units.json` and path-traversal attempts return 404;
 - an owner alert for a handoff that has wing and flat includes them.
+
+### M5b: Meta WhatsApp Cloud API (replaces Gupshup; no middleman)
+Gupshup no longer offers a plain API, so talk to Meta's WhatsApp Cloud API directly. Keep the pipeline, agent, store and alerts unchanged; only the transport changes. Put it in `app/whatsapp/` (new `inbound.py`, `outbound.py`, `formatting.py` moved from `app/gupshup/`), update imports, and delete `app/gupshup/` once tests pass. Keep `MessageEvent`/`send_*` signatures so callers don't change.
+- Webhook `GET /webhook`: if `hub.mode == "subscribe"` and `hub.verify_token == META_VERIFY_TOKEN`, return `hub.challenge` as plain text; else 403.
+- Webhook `POST /webhook`: verify header `X-Hub-Signature-256` (`sha256=` + HMAC-SHA256 of the raw body with `META_APP_SECRET`); 403 on mismatch, skipped only when `DRY_RUN=true` and no secret is set. Return 200 immediately, process in the background as before.
+- Payload: `entry[].changes[].value`: `messages[]` (`from`, `id`, `timestamp`, `type`, `text.body`) and `contacts[]` (`wa_id`, `profile.name`). Ignore `statuses[]` (log at debug). Message id → dedupe key. Use `contacts[].wa_id` as the customer's phone, falling back to `from`. Do not assume the id is always a phone number (Meta is introducing business-scoped user ids); treat it as an opaque string and use it as the thread id.
+- Send: `POST https://graph.facebook.com/{GRAPH_API_VERSION}/{META_PHONE_NUMBER_ID}/messages`, header `Authorization: Bearer META_ACCESS_TOKEN`, JSON. Text: `{"messaging_product":"whatsapp","recipient_type":"individual","to":..,"type":"text","text":{"body":..}}`. Document: `"type":"document","document":{"link":..,"filename":..,"caption":..}`. Template: `"type":"template","template":{"name":..,"language":{"code":..},"components":[{"type":"body","parameters":[{"type":"text","text":..}]}]}`. Keep retries and DRY_RUN logging (including `document` entries) exactly as now.
+- Config: remove Gupshup variables; add `META_ACCESS_TOKEN`, `META_PHONE_NUMBER_ID`, `META_VERIFY_TOKEN`, `META_APP_SECRET`, `GRAPH_API_VERSION=v23.0`; the owner alert template variable stays (name only).
+- Update `scripts/simulate.py` to post Meta-format payloads, README (Meta setup, tunnel, webhook), and tests (respx for the Graph API).
+**Done when:** verification handshake passes and fails correctly; a valid-signature text payload gets a reply in DRY_RUN; an invalid signature gets 403 and no processing; a duplicate message id is processed once; a `statuses` payload is ignored; document, text and template sends produce the correct JSON (tested with respx); all earlier tests still pass.
 
 ### M6: Excel inventory (the client's spreadsheet becomes the source of truth)
 `ExcelSource` (openpyxl) reads `INVENTORY_EXCEL_PATH`, sheets `Projects` and `Units`, header row, same column names as the JSON files (status values `Available|Booked|Hold|Unknown`, case-insensitive), selected with `INVENTORY_SOURCE=excel`.

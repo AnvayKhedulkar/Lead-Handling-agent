@@ -10,9 +10,9 @@ from langchain_core.messages import HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 
 from app.config import Settings
-from app.gupshup.formatting import to_whatsapp
-from app.gupshup.inbound import InboundMessage
-from app.gupshup.outbound import GupshupClient
+from app.whatsapp.formatting import to_whatsapp
+from app.whatsapp.inbound import InboundMessage
+from app.whatsapp.outbound import WhatsAppClient
 from app.pipeline.media import TEXT_ONLY, media_text
 from app.store import db as store
 
@@ -32,7 +32,7 @@ ERROR_REPLY = "Sorry, something went wrong. Please try again."
 
 class MessageHandler:
     def __init__(
-        self, config: Settings, db: aiosqlite.Connection, outbound: GupshupClient,
+        self, config: Settings, db: aiosqlite.Connection, outbound: WhatsAppClient,
         graph: CompiledStateGraph,
     ) -> None:
         self.config = config

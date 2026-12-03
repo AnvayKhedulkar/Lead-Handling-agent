@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 import pytest
 
 from app.config import Settings
-from app.gupshup.outbound import GupshupClient
+from app.whatsapp.outbound import WhatsAppClient
 from app.main import create_app
 from test_agent import ScriptedModel, call_tool
 from test_inventory import DATA
@@ -32,7 +32,7 @@ def configure(tmp_path, *, filename=None, pdf=None):
         (tmp_path / "brochures" / filename).write_bytes(pdf)
     return Settings(
         _env_file=None, dry_run=True, data_dir=tmp_path,
-        webhook_token="test-webhook", public_base_url="https://brochures.example.test",
+        public_base_url="https://brochures.example.test",
         debounce_seconds=0.01,
     )
 
@@ -47,10 +47,8 @@ async def request_brochure(settings, message_id, *, timestamp=None):
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http,
     ):
-        body = inbound(message_id, "Please send the brochure")
-        if timestamp is not None:
-            body["timestamp"] = int(timestamp.timestamp() * 1000)
-        response = await http.post("/webhook/gupshup?token=test-webhook", json=body)
+        body = inbound(message_id, "Please send the brochure", timestamp=timestamp)
+        response = await http.post("/webhook", json=body)
         assert response.status_code == 200
         entries = await outbox(app, settings)
         result = model.history[-1][-1]
@@ -90,15 +88,15 @@ async def test_expired_document_window(tmp_path, respx_mock):
 
 async def test_failed_delivery_can_be_retried(tmp_path, monkeypatch, respx_mock):
     settings = configure(tmp_path, filename=FILENAME, pdf=PDF)
-    original = GupshupClient.send_document
+    original = WhatsAppClient.send_document
 
     async def fail(*args, **kwargs):
         raise httpx.ReadTimeout("test failure")
 
-    monkeypatch.setattr(GupshupClient, "send_document", fail)
+    monkeypatch.setattr(WhatsAppClient, "send_document", fail)
     status, entries = await request_brochure(settings, "failed")
     assert "Offer details in chat" in status and entries == []
-    monkeypatch.setattr(GupshupClient, "send_document", original)
+    monkeypatch.setattr(WhatsAppClient, "send_document", original)
     status, entries = await request_brochure(settings, "retry")
     assert status == "brochure sent" and len(entries) == 1
 

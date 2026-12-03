@@ -135,7 +135,7 @@ async def test_admin_upload_updates_the_running_agent(workbook, tmp_path):
                   ("Units", 2, "status", "Booked"))
     settings = Settings(
         _env_file=None, data_dir=tmp_path, inventory_source="excel", inventory_excel_path=path,
-        dry_run=True, admin_token="test-admin", webhook_token="test-webhook", debounce_seconds=0.01,
+        dry_run=True, admin_token="test-admin", debounce_seconds=0.01,
     )
     model = ScriptedModel(messages=iter([
         call_tool("get_unit", {"wing": "A", "flat_no": "101"}),

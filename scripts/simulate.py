@@ -1,4 +1,4 @@
-"""Send local Gupshup v2 test messages from arguments or an interactive prompt.
+"""Send local Meta-format test messages from arguments or an interactive prompt.
 Show new dry-run replies addressed to the simulated sender.
 """
 
@@ -7,13 +7,15 @@ import asyncio
 import json
 from pathlib import Path
 import sys
+import time
 from uuid import uuid4
 
 import httpx
 
 from app.config import Settings
+from app.whatsapp.inbound import webhook_signature
 
-WEBHOOK_URL = "http://localhost:8000/webhook/gupshup"
+WEBHOOK_URL = "http://localhost:8000/webhook"
 
 
 def _outbox_size(path: Path) -> int:
@@ -68,19 +70,26 @@ async def _show_replies(settings: Settings, offset: int, phone: str) -> int:
 async def _send(
     http: httpx.AsyncClient, settings: Settings, args: argparse.Namespace, message: str
 ) -> None:
-    response = await http.post(
-        WEBHOOK_URL,
-        params={"token": settings.webhook_token.get_secret_value()},
-        json={
-            "type": "message",
-            "payload": {
+    payload = {
+        "object": "whatsapp_business_account",
+        "entry": [{"changes": [{"field": "messages", "value": {
+            "messaging_product": "whatsapp",
+            "contacts": [{"wa_id": args.phone, "profile": {"name": args.name}}],
+            "messages": [{
+                "from": args.phone,
                 "id": str(uuid4()),
                 "type": "text",
-                "sender": {"phone": args.phone, "name": args.name},
-                "payload": {"text": message},
-            },
-        },
-    )
+                "timestamp": str(int(time.time())),
+                "text": {"body": message},
+            }],
+        }}]}],
+    }
+    body = json.dumps(payload).encode()
+    headers = {"Content-Type": "application/json"}
+    secret = settings.meta_app_secret.get_secret_value()
+    if secret:
+        headers["X-Hub-Signature-256"] = webhook_signature(body, secret)
+    response = await http.post(WEBHOOK_URL, content=body, headers=headers)
     response.raise_for_status()
 
 

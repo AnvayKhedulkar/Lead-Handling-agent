@@ -1,4 +1,4 @@
-"""Send WhatsApp text, templates and documents through the Gupshup HTTP API.
+"""Send WhatsApp text, templates and documents through the Meta Graph API.
 In dry run, record the messages in a local JSONL outbox.
 """
 
@@ -27,7 +27,7 @@ def _append_line(path: Path, line: str) -> None:
         outbox.write(line + "\n")
 
 
-class GupshupClient:
+class WhatsAppClient:
     def __init__(self, settings: Settings, http: httpx.AsyncClient) -> None:
         self.settings = settings
         self.http = http
@@ -39,38 +39,34 @@ class GupshupClient:
             if self.settings.dry_run:
                 await self.record_dry_run(phone, text=chunk)
             else:
-                await self._post(
-                    self.settings.gupshup_api_url,
-                    phone,
-                    message=json.dumps({"type": "text", "text": chunk}, ensure_ascii=False),
-                )
+                await self._post(phone, "text", {"body": chunk})
 
     async def send_template(self, phone: str, template_id: str, params: list[str]) -> None:
-        template = {"id": template_id, "params": params}
         if self.settings.dry_run:
-            await self.record_dry_run(phone, template=template)
+            await self.record_dry_run(phone, template={"id": template_id, "params": params})
         else:
             await self._post(
-                self.settings.gupshup_template_api_url,
-                phone,
-                template=json.dumps(template, ensure_ascii=False),
+                phone, "template",
+                {
+                    "name": template_id,
+                    "language": {"code": "en_US"},
+                    "components": [{
+                        "type": "body",
+                        "parameters": [{"type": "text", "text": param} for param in params],
+                    }],
+                },
             )
 
     async def send_document(
         self, phone: str, url: str, filename: str, caption: str | None = None,
     ) -> None:
-        # Keep the provider's file format in one place for verification in the Gupshup sandbox.
-        document = {"type": "file", "url": url, "filename": filename}
+        details = {"filename": filename}
         if caption is not None:
-            document["caption"] = caption
+            details["caption"] = caption
         if self.settings.dry_run:
-            await self.record_dry_run(phone, document=document)
+            await self.record_dry_run(phone, document={"type": "file", "url": url, **details})
         else:
-            await self._post(
-                self.settings.gupshup_api_url,
-                phone,
-                message=json.dumps(document, ensure_ascii=False),
-            )
+            await self._post(phone, "document", {"link": url, **details})
 
     async def record_dry_run(self, recipient: str, **message: object) -> None:
         entry = {"to": recipient, **message, "at": datetime.now(UTC).isoformat()}
@@ -80,18 +76,23 @@ class GupshupClient:
             )
         logger.info("Recorded dry-run delivery")
 
-    async def _post(self, url: str, phone: str, **message: str) -> None:
-        form = {
-            "channel": "whatsapp",
-            "source": self.settings.gupshup_source_number,
-            "destination": phone,
-            "src.name": self.settings.gupshup_app_name,
-            **message,
+    async def _post(self, phone: str, kind: str, content: dict) -> None:
+        url = (
+            f"https://graph.facebook.com/{self.settings.graph_api_version}/"
+            f"{self.settings.meta_phone_number_id}/messages"
+        )
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": phone,
+            "type": kind,
+            kind: content,
         }
-        headers = {"apikey": self.settings.gupshup_api_key.get_secret_value()}
+        token = self.settings.meta_access_token.get_secret_value()
+        headers = {"Authorization": f"Bearer {token}"}
         for attempt in range(3):
             try:
-                response = await self.http.post(url, data=form, headers=headers)
+                response = await self.http.post(url, json=payload, headers=headers)
                 response.raise_for_status()
                 return
             except httpx.TimeoutException:

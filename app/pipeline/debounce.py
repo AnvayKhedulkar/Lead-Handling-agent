@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 import logging
 from weakref import WeakValueDictionary
 
-from app.gupshup.inbound import InboundMessage
+from app.whatsapp.inbound import InboundMessage
 
 logger = logging.getLogger(__name__)
 

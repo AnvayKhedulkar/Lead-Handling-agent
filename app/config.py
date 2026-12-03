@@ -17,12 +17,11 @@ class Settings(BaseSettings):
     llm_model: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
     business_name: str = ""
     owner_name: str = ""
-    gupshup_api_key: SecretStr = SecretStr("")
-    gupshup_app_name: str = ""
-    gupshup_source_number: str = ""
-    gupshup_api_url: str = "https://api.gupshup.io/wa/api/v1/msg"
-    gupshup_template_api_url: str = "https://api.gupshup.io/wa/api/v1/template/msg"
-    webhook_token: SecretStr = SecretStr("")
+    meta_access_token: SecretStr = SecretStr("")
+    meta_phone_number_id: str = ""
+    meta_verify_token: SecretStr = SecretStr("")
+    meta_app_secret: SecretStr = SecretStr("")
+    graph_api_version: str = "v23.0"
     admin_token: SecretStr = SecretStr("")
     dry_run: bool = True
     debounce_seconds: float = 3

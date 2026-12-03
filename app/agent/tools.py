@@ -18,7 +18,7 @@ from langgraph.types import Command
 
 from app.agent.alerts import OwnerAlerts
 from app.agent.state import HandoffReason, Intent, LeadState
-from app.gupshup.outbound import BROCHURE_URL_PATH, is_brochure_filename
+from app.whatsapp.outbound import BROCHURE_URL_PATH, is_brochure_filename
 from app.inventory.search import find_units, format_lakh, get_unit as lookup_unit, summarize_types
 from app.inventory.source import InventoryView
 from app.store.db import (

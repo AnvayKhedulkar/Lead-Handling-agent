@@ -12,7 +12,7 @@ import pytest
 from app.agent.alerts import OwnerAlerts
 from app.agent.tools import build_tools
 from app.config import Settings
-from app.gupshup.outbound import GupshupClient
+from app.whatsapp.outbound import WhatsAppClient
 from app.inventory.source import JsonSource
 from app.main import create_app
 
@@ -31,7 +31,7 @@ async def test_real_inventory_search_and_flat_prices():
         )
 
     async with aiosqlite.connect(":memory:") as db, httpx.AsyncClient() as http:
-        outbound = GupshupClient(Settings(_env_file=None, owner_name="Mira"), http)
+        outbound = WhatsAppClient(Settings(_env_file=None, owner_name="Mira"), http)
         alerts = OwnerAlerts(db, outbound, inventory)
         tools = {tool.name: tool for tool in build_tools(db, inventory, alerts)}
         search = tools["search_listings"].ainvoke

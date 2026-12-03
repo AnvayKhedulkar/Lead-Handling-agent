@@ -2,7 +2,7 @@
 Keep ordinary punctuation and paragraph breaks in the result.
 """
 
-from app.gupshup.formatting import to_whatsapp
+from app.whatsapp.formatting import to_whatsapp
 
 
 def test_whatsapp_formatting():

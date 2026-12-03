@@ -2,6 +2,9 @@
 
 ## Status
 
+M5b connects directly to the Meta WhatsApp Cloud API for incoming messages and
+outbound text, brochures, and owner alert templates.
+
 M6 supports an editable Excel inventory with automatic reloads, upload validation,
 and a token-protected status endpoint. JSON is the default. The agent quotes
 all-in prices and shares availability counts when every flat of the type has a
@@ -10,9 +13,10 @@ known status. Site-visit and callback alerts can include the wing and flat numbe
 ## Run locally
 
 Use the installed Python 3.12 and copy `.env.example` to `.env` if needed.
-Set `OPENROUTER_API_KEY`, `BUSINESS_NAME`, `OWNER_NAME`, and random `WEBHOOK_TOKEN`
-and `ADMIN_TOKEN` values in `.env`. Keep `DRY_RUN=true` to record WhatsApp replies
-and owner alerts locally. The agent still calls the configured language model.
+Set `OPENROUTER_API_KEY`, `BUSINESS_NAME`, `OWNER_NAME`, and a random `ADMIN_TOKEN`
+in `.env`. Keep `DRY_RUN=true` to record WhatsApp replies and owner alerts locally.
+The agent still calls the configured language model. For a local simulator run,
+`META_APP_SECRET` can be empty. If it is set, the simulator signs its requests.
 From the repository root, `uv run` installs the local project in the virtual environment.
 
 ```powershell
@@ -63,27 +67,35 @@ Use `POST /admin/inventory/upload` with the same token and a multipart field nam
 `file` to replace the workbook immediately. Fix any reported row errors before
 retrying an upload. A rejected upload leaves the active workbook in place.
 
-## Owner alerts and Gupshup setup
+## Meta WhatsApp setup
+
+1. In your Meta app, set up WhatsApp and copy its access token and phone number ID
+   into `META_ACCESS_TOKEN` and `META_PHONE_NUMBER_ID`. Set `META_APP_SECRET` to
+   the Meta app secret. The default `GRAPH_API_VERSION` is `v23.0`.
+2. Set `META_VERIFY_TOKEN` to a random value. For local webhook testing, start the
+   server and run `cloudflared tunnel --url http://localhost:8000` in another
+   terminal. Use the public HTTPS host printed by the tunnel.
+   [Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
+3. In the Meta app's WhatsApp webhook settings, enter
+   `https://<public-host>/webhook` as the callback URL and the same verify token
+   from step 2. Verify the callback and subscribe to the `messages` field. Keep
+   `META_APP_SECRET` set when exposing the webhook so incoming POSTs require a signature.
+4. For an existing installation, replace the Gupshup settings and callback with
+   these Meta settings and restart the app.
+
+## Owner alerts
 
 - Set `ALERT_CHANNELS=email`, `whatsapp`, or `email,whatsapp`. For email, set
   `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER` (the sender address), `SMTP_PASSWORD`, and
   `ALERT_EMAIL_TO`. Port 587 uses STARTTLS and port 465 uses implicit TLS.
-- For WhatsApp, set `GUPSHUP_API_KEY`, `GUPSHUP_APP_NAME`, and `GUPSHUP_SOURCE_NUMBER`.
-  Set `OWNER_NUMBERS` to a comma-separated list of owner numbers including country
-  codes, and set `OWNER_ALERT_TEMPLATE_ID` to the approved template ID. Suggested
+- For WhatsApp, set `OWNER_NUMBERS` to a comma-separated list of owner numbers
+  including country codes. Set `OWNER_ALERT_TEMPLATE_ID` to the approved Meta
+  template **name**. The app sends the template in English (US), `en_US`. Suggested
   template text for approval
 
   ```text
   {{1}} from {{2}} ({{3}}). Project: {{4}}. Preferred: {{5}}. Notes: {{6}}
   ```
-
-- Open the app's **Overview → Webhooks** in the Gupshup dashboard and add
-  `https://<public-host>/webhook/gupshup?token=<WEBHOOK_TOKEN>` as the callback URL
-  for inbound v2 messages. [Gupshup callback setup](https://docs.gupshup.io/docs/set-webhookcallback-url)
-- For local testing, start the server and run
-  `cloudflared tunnel --url http://localhost:8000` in another terminal. Use the
-  temporary `trycloudflare.com` host printed by the command in the callback URL.
-  [Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
 
 In dry run, try a site visit in the simulator and agree after the bot reads back
 the project, day, and time window. Check `data/dry_run_outbox.jsonl` for the

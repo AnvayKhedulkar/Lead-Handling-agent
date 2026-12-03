@@ -1,4 +1,4 @@
-"""Serve the health check, admin API and authenticated Gupshup webhook.
+"""Serve the health check, admin API and authenticated Meta webhook.
 Open the databases, agent, outbound client and message pipeline for the app lifespan.
 """
 
@@ -6,10 +6,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 import asyncio
 import hmac
+import json
 import logging
 
 import aiosqlite
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
 from langchain_core.language_models import BaseChatModel
@@ -19,12 +21,12 @@ from app.admin import router as admin_router
 from app.agent.alerts import OwnerAlerts
 from app.agent.graph import build_graph
 from app.config import Settings
-from app.gupshup.inbound import parse_inbound
-from app.gupshup.outbound import BROCHURE_URL_PATH, GupshupClient, is_brochure_filename
 from app.inventory.source import ExcelSource, InventorySource, InventoryStatus, JsonSource
 from app.pipeline.debounce import Debouncer
 from app.pipeline.handler import MessageHandler
 from app.store.db import claim_message, initialize
+from app.whatsapp.inbound import parse_inbound, webhook_signature
+from app.whatsapp.outbound import BROCHURE_URL_PATH, WhatsAppClient, is_brochure_filename
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +70,7 @@ def create_app(settings: Settings | None = None, *, model: BaseChatModel | None 
                 httpx.AsyncClient(timeout=10.0) as http,
             ):
                 await initialize(db)
-                outbound = GupshupClient(config, http)
+                outbound = WhatsAppClient(config, http)
                 alerts = OwnerAlerts(db, outbound, inventory)
                 graph = build_graph(config, db, saver, inventory, alerts, model)
                 app.state.settings = config
@@ -100,40 +102,47 @@ def create_app(settings: Settings | None = None, *, model: BaseChatModel | None 
     app.include_router(admin_router)
     app.mount(BROCHURE_URL_PATH, BrochureFiles(directory=config.brochures_dir, check_dir=False))
 
-    def verify_token(request: Request) -> None:
-        expected = request.app.state.settings.webhook_token.get_secret_value()
-        provided = request.query_params.get("token", "")
-        if not expected or not hmac.compare_digest(expected.encode(), provided.encode()):
-            raise HTTPException(status_code=403, detail="Invalid webhook token")
-
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.get("/webhook/gupshup")
+    @app.get("/webhook")
     async def validate_webhook(request: Request) -> Response:
-        verify_token(request)
-        return Response(status_code=200)
+        query = request.query_params
+        expected = config.meta_verify_token.get_secret_value()
+        provided = query.get("hub.verify_token", "")
+        challenge = query.get("hub.challenge")
+        if (
+            query.get("hub.mode") != "subscribe" or challenge is None or not expected
+            or not hmac.compare_digest(expected.encode(), provided.encode())
+        ):
+            raise HTTPException(status_code=403, detail="Invalid webhook verification")
+        return PlainTextResponse(challenge)
 
-    @app.post("/webhook/gupshup")
+    @app.post("/webhook")
     async def receive_webhook(request: Request) -> Response:
-        verify_token(request)
+        body = await request.body()
+        secret = config.meta_app_secret.get_secret_value()
+        if secret or not config.dry_run:
+            provided = request.headers.get("X-Hub-Signature-256", "")
+            if not secret or not hmac.compare_digest(
+                webhook_signature(body, secret).encode(), provided.encode()
+            ):
+                raise HTTPException(status_code=403, detail="Invalid webhook signature")
         try:
-            message = parse_inbound(await request.json())
+            messages = parse_inbound(json.loads(body))
         except ValueError:
             # The body may contain customer data, so only log the parse failure.
-            logger.warning("Ignoring unparseable Gupshup webhook body")
+            logger.warning("Ignoring unparseable Meta webhook body")
             return Response(status_code=200)
 
-        if message is None:
-            logger.info("Ignoring non-message Gupshup event")
-            return Response(status_code=200)
         state = request.app.state
-        try:
-            if await claim_message(state.db, message.id):
-                state.debouncer.enqueue(message)
-        except aiosqlite.Error as error:
-            logger.error("Unable to claim webhook message (%s)", type(error).__name__)
+        for message in messages:
+            try:
+                if await claim_message(state.db, message.id):
+                    state.debouncer.enqueue(message)
+            except aiosqlite.Error as error:
+                logger.error("Unable to claim webhook message (%s)", type(error).__name__)
         return Response(status_code=200)
 
     return app

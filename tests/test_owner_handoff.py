@@ -14,7 +14,7 @@ import pytest
 
 from app.agent import alerts
 from app.config import Settings
-from app.gupshup.outbound import GupshupClient
+from app.whatsapp.outbound import WhatsAppClient
 from app.main import create_app
 from app.store.db import OWNER_HANDOFF_COLUMNS, get_lead, initialize
 from test_agent import ScriptedModel, call_tool
@@ -28,7 +28,7 @@ def settings(tmp_path, fictional_inventory_dir):
     return Settings(
         _env_file=None, data_dir=tmp_path, inventory_dir=fictional_inventory_dir,
         dry_run=True, owner_name="Mira",
-        webhook_token="test-webhook", admin_token="test-admin", debounce_seconds=0.01,
+        admin_token="test-admin", debounce_seconds=0.01, meta_phone_number_id="12345",
         alert_channels="email, whatsapp", owner_numbers="15550100199",
         owner_alert_template_id="owner-template", alert_email_to="owner@example.test",
     )
@@ -180,12 +180,12 @@ async def test_alert_channel_failures_are_isolated(settings, monkeypatch, respx_
     })
     smtp = AsyncMock(side_effect=TimeoutError() if "email" in failed_channels else None)
     monkeypatch.setattr(alerts.aiosmtplib, "send", smtp)
-    route = respx_mock.post(settings.gupshup_template_api_url).respond(
+    route = respx_mock.post("https://graph.facebook.com/v23.0/12345/messages").respond(
         400 if "whatsapp" in failed_channels else 200
     )
     lead = {"phone": PHONE, "name": "Sam", "summary": "Callback please", "budget": "70 lakh"}
     async with httpx.AsyncClient() as http:
-        sent = await alerts.notify_owner(GupshupClient(settings, http), lead, "callback", None)
+        sent = await alerts.notify_owner(WhatsAppClient(settings, http), lead, "callback", None)
         assert sent == (len(failed_channels) == 1)
     smtp.assert_awaited_once()
     assert smtp.call_args.args[0]["Subject"] == f"Callback request: Sam ({PHONE})"

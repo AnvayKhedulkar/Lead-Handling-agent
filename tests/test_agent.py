@@ -14,7 +14,7 @@ from app.agent.alerts import OwnerAlerts
 from app.agent.graph import build_graph
 from app.agent.prompts import qualification_prompt
 from app.config import Settings
-from app.gupshup.outbound import GupshupClient
+from app.whatsapp.outbound import WhatsAppClient
 from app.inventory.source import JsonSource
 from app.store.db import get_lead, initialize
 
@@ -77,7 +77,7 @@ async def test_agent_tools_and_restart(tmp_path, fictional_inventory_dir):
         httpx.AsyncClient() as http,
     ):
         await initialize(db)
-        alerts = OwnerAlerts(db, GupshupClient(settings, http), inventory)
+        alerts = OwnerAlerts(db, WhatsAppClient(settings, http), inventory)
         graph = build_graph(settings, db, saver, inventory, alerts, model)
         result = await graph.ainvoke(
             {"phone": "test-phone", "messages": [HumanMessage(content=query)],
@@ -112,7 +112,7 @@ async def test_agent_tools_and_restart(tmp_path, fictional_inventory_dir):
         httpx.AsyncClient() as http,
     ):
         await initialize(db)
-        alerts = OwnerAlerts(db, GupshupClient(settings, http), inventory)
+        alerts = OwnerAlerts(db, WhatsAppClient(settings, http), inventory)
         graph = build_graph(settings, db, saver, inventory, alerts, restarted_model)
         result = await graph.ainvoke(
             {"messages": [HumanMessage(content="For my own use. What was my budget?")]}, config

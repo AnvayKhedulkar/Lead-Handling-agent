@@ -12,7 +12,7 @@ import aiosqlite
 import aiosmtplib
 
 from app.agent.state import HandoffReason
-from app.gupshup.outbound import GupshupClient
+from app.whatsapp.outbound import WhatsAppClient
 from app.inventory.source import InventoryView
 from app.store import db as store
 
@@ -22,7 +22,7 @@ RETRY_DELAYS = (60, 5 * 60, 15 * 60)
 
 
 class OwnerAlerts:
-    def __init__(self, db: aiosqlite.Connection, outbound: GupshupClient, inventory: InventoryView) -> None:
+    def __init__(self, db: aiosqlite.Connection, outbound: WhatsAppClient, inventory: InventoryView) -> None:
         self.db = db
         self.outbound = outbound
         self.settings = outbound.settings
@@ -79,7 +79,7 @@ class OwnerAlerts:
 
 
 async def notify_owner(
-    outbound: GupshupClient, lead: dict, reason: HandoffReason, project: str | None
+    outbound: WhatsAppClient, lead: dict, reason: HandoffReason, project: str | None
 ) -> bool:
     config = outbound.settings
     label = REASON_LABELS[reason]
@@ -127,7 +127,7 @@ async def notify_owner(
     return sent
 
 
-async def _send_email(outbound: GupshupClient, subject: str, body: str) -> None:
+async def _send_email(outbound: WhatsAppClient, subject: str, body: str) -> None:
     config = outbound.settings
     if not all((config.smtp_host, config.smtp_user, config.alert_email_to)):
         raise ValueError("SMTP host, user and alert recipient are required")
